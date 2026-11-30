@@ -20,17 +20,12 @@ func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
 	gitLabConfig := config.GetConfig().Gitlab
 	f := logrus.Fields{
 		"functionName": "gitlab.auth.RefreshOauthToken",
-		"refreshToken": refreshToken,
 	}
 
-	if len(gitLabConfig.AppClientID) > 4 {
-		f["gitLabClientID"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientID[0:4], gitLabConfig.AppClientID[len(gitLabConfig.AppClientID)-4:])
-	} else {
+	if len(gitLabConfig.AppClientID) <= 4 {
 		return nil, errors.New("gitlab application client ID value is not set - value is empty or malformed")
 	}
-	if len(gitLabConfig.AppClientSecret) > 4 {
-		f["gitLabClientSecret"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientSecret[0:4], gitLabConfig.AppClientSecret[len(gitLabConfig.AppClientSecret)-4:])
-	} else {
+	if len(gitLabConfig.AppClientSecret) <= 4 {
 		return nil, errors.New("gitlab application client secret value is not set - value is empty or malformed")
 	}
 
@@ -72,18 +67,13 @@ func FetchOauthCredentials(code string) (*OauthSuccessResponse, error) {
 	gitLabConfig := config.GetConfig().Gitlab
 	f := logrus.Fields{
 		"functionName": "gitlab.auth.FetchOauthCredentials",
-		"code":         code,
 		"redirectURI":  config.GetConfig().Gitlab.RedirectURI,
 	}
 
-	if len(gitLabConfig.AppClientID) > 4 {
-		f["gitLabClientID"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientID[0:4], gitLabConfig.AppClientID[len(gitLabConfig.AppClientID)-4:])
-	} else {
+	if len(gitLabConfig.AppClientID) <= 4 {
 		return nil, errors.New("gitlab application client ID value is not set - value is empty or malformed")
 	}
-	if len(gitLabConfig.AppClientSecret) > 4 {
-		f["gitLabClientSecret"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientSecret[0:4], gitLabConfig.AppClientSecret[len(gitLabConfig.AppClientSecret)-4:])
-	} else {
+	if len(gitLabConfig.AppClientSecret) <= 4 {
 		return nil, errors.New("gitlab application client secret value is not set - value is empty or malformed")
 	}
 
