@@ -208,6 +208,39 @@ func TestRewriteReportsTheGrantsOfAUserWhoIsGoneFromThePlatform(t *testing.T) {
 	}, droppedReport(t, opts.OutDir)[1:], "both grants of that user are reported")
 }
 
+// prod create pilot, 2026-11-30: ACS answers this only after the old grant is removed; before that it answers that the user is held elsewhere
+func TestRewriteReportsAnOrganizationGrantOfAUserWithoutACorporateEmail(t *testing.T) {
+	fx, mapping, statePath := rewriteFixture(t)
+	const user = "nomail"
+	fx.platform.oneOrg = true
+	fx.platform.addGrant(lfID, user, "role-contact", "")
+	fx.platform.createHook = func(username, _, objectType string) error {
+		if username != user || objectType != objectTypeOrganization {
+			return nil
+		}
+		for _, grant := range fx.platform.grants[lfID] {
+			if grant.Username == user && grant.ObjectTypeName == objectTypeOrganization {
+				return nil
+			}
+		}
+		return errors.New("[POST /v1/orgs/{salesforceID}/scopes][400] createOrgUsrRoleScopesBadRequest  &{Code:400 Message:organization-service - acs - user does not have valid corporate email XRequestID:efbc51f3}")
+	}
+	opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, Routes: []Route{RouteRewrite}, OutDir: t.TempDir()}
+	plan, err := BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+
+	sum, err := Execute(context.Background(), fx.deps(), opts, plan)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed, "a grant that the platform refuses for good does not stop the organization")
+	assert.Empty(t, mustListOrgGrants(t, fx, lfID))
+	for _, grant := range targetGrants(t, fx) {
+		assert.NotContains(t, grant, user+":")
+	}
+	assert.Contains(t, droppedReport(t, opts.OutDir)[1:], []string{lfID, targetSFID, user, "contact", objectTypeOrganization, lfID})
+}
+
 func TestRewriteReportsALateUncopiedGrantWhoseDeleteAnswerIsLost(t *testing.T) {
 	fx, mapping, statePath := rewriteFixture(t)
 	added := false

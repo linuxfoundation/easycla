@@ -45,7 +45,7 @@ try {
   await e2e.selectOrgCookie(context, SFID);
   await page.goto(`${e2e.SS}/org/easycla`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   const selected = await e2e.ensureOrgSelected(page, SFID, NAME);
-  await page.keyboard.press('Escape').catch(() => {});
+  await e2e.closeOverlay(page);
   await hide();
   check('ORGSIGN-ORG-SELECTED', !!selected, `organization=${selected || NAME} (${SFID})`);
 
@@ -70,7 +70,7 @@ try {
       seen = await e2e.visible(card, 10000);
     }
     if (seen) {
-      await card.click();
+      await e2e.clickClear(page, card);
       await page.getByTestId('org-easycla-detail-status').waitFor({ timeout: 60000 });
       const status = e2e.squash(await page.getByTestId('org-easycla-detail-status').innerText());
       await e2e.shot(page, 'signed-detail');

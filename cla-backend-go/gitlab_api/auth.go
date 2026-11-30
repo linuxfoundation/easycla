@@ -6,6 +6,7 @@ package gitlab
 import (
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
@@ -13,24 +14,28 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const oauthURL = "https://gitlab.com/oauth/token"
+var oauthURL = "https://gitlab.com/oauth/token"
+
+// withoutURL drops the request URL from a transport error
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, oauthURL, urlErr.Err)
+	}
+	return err
+}
 
 // RefreshOauthToken common routine to refresh the GitLab token
 func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
 	gitLabConfig := config.GetConfig().Gitlab
 	f := logrus.Fields{
 		"functionName": "gitlab.auth.RefreshOauthToken",
-		"refreshToken": refreshToken,
 	}
 
-	if len(gitLabConfig.AppClientID) > 4 {
-		f["gitLabClientID"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientID[0:4], gitLabConfig.AppClientID[len(gitLabConfig.AppClientID)-4:])
-	} else {
+	if len(gitLabConfig.AppClientID) <= 4 {
 		return nil, errors.New("gitlab application client ID value is not set - value is empty or malformed")
 	}
-	if len(gitLabConfig.AppClientSecret) > 4 {
-		f["gitLabClientSecret"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientSecret[0:4], gitLabConfig.AppClientSecret[len(gitLabConfig.AppClientSecret)-4:])
-	} else {
+	if len(gitLabConfig.AppClientSecret) <= 4 {
 		return nil, errors.New("gitlab application client secret value is not set - value is empty or malformed")
 	}
 
@@ -45,10 +50,11 @@ func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
 		//"redirect_uri": "http://localhost:8080/v4/gitlab/oauth/callback",
 	}
 	resp, err := client.R().
-		SetQueryParams(params).
+		SetFormData(params).
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {
+		err = withoutURL(err)
 		log.WithFields(f).WithError(err).Warnf("error fetching oauth credentials from gitlab")
 		return nil, err
 	}
@@ -72,18 +78,13 @@ func FetchOauthCredentials(code string) (*OauthSuccessResponse, error) {
 	gitLabConfig := config.GetConfig().Gitlab
 	f := logrus.Fields{
 		"functionName": "gitlab.auth.FetchOauthCredentials",
-		"code":         code,
 		"redirectURI":  config.GetConfig().Gitlab.RedirectURI,
 	}
 
-	if len(gitLabConfig.AppClientID) > 4 {
-		f["gitLabClientID"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientID[0:4], gitLabConfig.AppClientID[len(gitLabConfig.AppClientID)-4:])
-	} else {
+	if len(gitLabConfig.AppClientID) <= 4 {
 		return nil, errors.New("gitlab application client ID value is not set - value is empty or malformed")
 	}
-	if len(gitLabConfig.AppClientSecret) > 4 {
-		f["gitLabClientSecret"] = fmt.Sprintf("%s...%s", gitLabConfig.AppClientSecret[0:4], gitLabConfig.AppClientSecret[len(gitLabConfig.AppClientSecret)-4:])
-	} else {
+	if len(gitLabConfig.AppClientSecret) <= 4 {
 		return nil, errors.New("gitlab application client secret value is not set - value is empty or malformed")
 	}
 
@@ -99,10 +100,11 @@ func FetchOauthCredentials(code string) (*OauthSuccessResponse, error) {
 	}
 
 	resp, err := client.R().
-		SetQueryParams(params).
+		SetFormData(params).
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {
+		err = withoutURL(err)
 		log.WithFields(f).WithError(err).Warnf("problem invoking GitLab auth token exchange to: %s", oauthURL)
 		return nil, err
 	}
