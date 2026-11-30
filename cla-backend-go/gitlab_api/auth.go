@@ -14,9 +14,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const oauthURL = "https://gitlab.com/oauth/token"
+var oauthURL = "https://gitlab.com/oauth/token"
 
-// withoutURL drops the request URL from a transport error: the URL holds the credentials as query parameters
+// withoutURL drops the request URL from a transport error
 func withoutURL(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
@@ -50,7 +50,7 @@ func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
 		//"redirect_uri": "http://localhost:8080/v4/gitlab/oauth/callback",
 	}
 	resp, err := client.R().
-		SetQueryParams(params).
+		SetFormData(params).
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {
@@ -100,7 +100,7 @@ func FetchOauthCredentials(code string) (*OauthSuccessResponse, error) {
 	}
 
 	resp, err := client.R().
-		SetQueryParams(params).
+		SetFormData(params).
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {

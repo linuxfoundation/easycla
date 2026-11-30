@@ -30,6 +30,9 @@ const orgAssociated = "already associated with other organization"
 // userGone is how the organization service refuses a grant for a user who no longer exists on the platform
 const userGone = "user does not exist on platform"
 
+// noCorporateEmail is how ACS refuses an organization scope grant to a user without a corporate e-mail address of the organization
+const noCorporateEmail = "user does not have valid corporate email"
+
 const (
 	stepRetries    = 2
 	stepRetryDelay = 10 * time.Second
@@ -516,9 +519,13 @@ func upstreamText(err error) string {
 	return err.Error()
 }
 
-// goneUser reports a grant that no organization can take any more: its user is gone, so it is dropped and reported
+// goneUser reports a grant that no organization can take any more: its user is gone or has no corporate e-mail address, so it is dropped and reported
 func goneUser(err error) bool {
-	return err != nil && strings.Contains(upstreamText(err), userGone)
+	if err == nil {
+		return false
+	}
+	text := upstreamText(err)
+	return strings.Contains(text, userGone) || strings.Contains(text, noCorporateEmail)
 }
 
 // heldElsewhere tells the ACS refusal of an organization scope grant whose user holds one in another organization
