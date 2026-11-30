@@ -4,10 +4,13 @@
 package gitlab
 
 import (
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"net/url"
 	"regexp"
 	"testing"
 
@@ -43,4 +46,21 @@ func TestOauthLogFieldsCarryNoCredential(t *testing.T) {
 		return true
 	})
 	assert.GreaterOrEqual(t, fields, 3, "the log fields of auth.go were read")
+}
+
+// a failed connection reports the request URL, and the OAuth calls send the credentials as query parameters
+func TestWithoutURLKeepsTheCredentialsOutOfATransportError(t *testing.T) {
+	cause := errors.New("dial tcp: lookup gitlab.com: no such host")
+	transport := &url.Error{Op: "Post", URL: oauthURL + "?client_id=app-id-1234&client_secret=s3cr3t-value&refresh_token=r3fresh-value", Err: cause}
+
+	for _, err := range []error{transport, fmt.Errorf("request failed: %w", transport)} {
+		cleaned := withoutURL(err)
+		for _, credential := range []string{"app-id-1234", "s3cr3t-value", "r3fresh-value", "client_secret"} {
+			assert.NotContains(t, cleaned.Error(), credential)
+		}
+		assert.Equal(t, "Post "+oauthURL+": dial tcp: lookup gitlab.com: no such host", cleaned.Error())
+		assert.ErrorIs(t, cleaned, cause)
+	}
+	assert.Same(t, cause, withoutURL(cause), "another error is passed on as it is")
+	assert.NoError(t, withoutURL(nil))
 }

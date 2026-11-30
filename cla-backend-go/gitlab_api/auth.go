@@ -6,6 +6,7 @@ package gitlab
 import (
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/go-resty/resty/v2"
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
@@ -14,6 +15,15 @@ import (
 )
 
 const oauthURL = "https://gitlab.com/oauth/token"
+
+// withoutURL drops the request URL from a transport error: the URL holds the credentials as query parameters
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("%s %s: %w", urlErr.Op, oauthURL, urlErr.Err)
+	}
+	return err
+}
 
 // RefreshOauthToken common routine to refresh the GitLab token
 func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
@@ -44,6 +54,7 @@ func RefreshOauthToken(refreshToken string) (*OauthSuccessResponse, error) {
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {
+		err = withoutURL(err)
 		log.WithFields(f).WithError(err).Warnf("error fetching oauth credentials from gitlab")
 		return nil, err
 	}
@@ -93,6 +104,7 @@ func FetchOauthCredentials(code string) (*OauthSuccessResponse, error) {
 		SetResult(&OauthSuccessResponse{}).
 		Post(oauthURL)
 	if err != nil {
+		err = withoutURL(err)
 		log.WithFields(f).WithError(err).Warnf("problem invoking GitLab auth token exchange to: %s", oauthURL)
 		return nil, err
 	}
