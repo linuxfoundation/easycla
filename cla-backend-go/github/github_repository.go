@@ -1305,7 +1305,7 @@ func GetCommitAuthorSignedStatus(
 		user := cachedUser
 		userSigned, companyAffiliation, signedErr := hasUserSigned(ctx, user, projectID)
 		if signedErr != nil {
-			log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %+v, project: %s", user, projectID)
+			log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %s, project: %s", user.UserID, projectID)
 			mu.Lock()
 			*unsigned = append(*unsigned, userSummary)
 			mu.Unlock()
@@ -1393,7 +1393,7 @@ func GetCommitAuthorSignedStatus(
 	log.WithFields(f).Debugf("checking to see if user has signed an ICLA or ECLA for project: %s", projectID)
 	userSigned, companyAffiliation, signedErr := hasUserSigned(ctx, user, projectID)
 	if signedErr != nil {
-		log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %+v, project: %s", user, projectID)
+		log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %s, project: %s", user.UserID, projectID)
 		log.WithFields(f).Debugf("store caches: unsigned, hasUserSigned error (%+v)", projectCacheKey)
 		mu.Lock()
 		*unsigned = append(*unsigned, userSummary)
