@@ -242,6 +242,31 @@ func TestTransferredRepositoryWithoutItsNewOrganizationIsDisabled(t *testing.T) 
 	}
 }
 
+// a removal event without the repository's full name records the name EasyCLA has stored
+func TestRemovedRepositoryEventKeepsTheStoredName(t *testing.T) {
+	const repositoryID, storedName = "5d0b7c1e-2f4a-4c3d-9e8f-1a2b3c4d5e6f", "stored-org/stored-repo"
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	githubRepo := mock.NewMockRepositoryInterface(ctrl)
+	githubRepo.EXPECT().GitHubGetRepositoryByExternalID(gomock.Any(), "9").Return(&models.GithubRepository{Enabled: true, RepositoryID: repositoryID, RepositoryName: storedName}, nil)
+	githubRepo.EXPECT().GitHubSetRemoteDeletedRepository(gomock.Any(), repositoryID, true, true).Return(nil)
+	githubRepo.EXPECT().GitHubDisableRepository(gomock.Any(), repositoryID).Return(nil)
+	eventsService := eventsMock.NewMockService(ctrl)
+	eventsService.EXPECT().LogEventWithContext(gomock.Any(), &events.LogEventArgs{
+		EventType: events.RepositoryDisabled,
+		UserID:    "octocat",
+		EventData: &events.RepositoryDisabledEventData{RepositoryName: storedName},
+	}).Return()
+
+	err := newService(githubRepo, nil, eventsService, nil, nil, false).ProcessRepositoryEvent(&github.RepositoryEvent{
+		Action: aws.String("deleted"),
+		Repo:   &github.Repository{ID: aws.Int64(9)},
+		Sender: &github.User{Login: aws.String("octocat")},
+	})
+
+	assert.NoError(t, err)
+}
+
 // sentMail is an e-mail service that keeps the last notification
 type sentMail struct {
 	emails.Service

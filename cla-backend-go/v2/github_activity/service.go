@@ -199,6 +199,10 @@ func (s *eventHandlerService) handleRepositoryRemovedAction(ctx context.Context,
 		log.WithFields(f).Warnf("disabling repo : %s failed : %v", repo.GetFullName(), err)
 		return err
 	}
+	repositoryName := repo.GetFullName()
+	if repositoryName == "" {
+		repositoryName = repoModel.RepositoryName
+	}
 	// sending event for the action
 	s.eventService.LogEventWithContext(ctx, &events.LogEventArgs{
 		EventType:   events.RepositoryDisabled,
@@ -206,7 +210,7 @@ func (s *eventHandlerService) handleRepositoryRemovedAction(ctx context.Context,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
 		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryDisabledEventData{
-			RepositoryName: repo.GetFullName(),
+			RepositoryName: repositoryName,
 		},
 	})
 
