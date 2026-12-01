@@ -25,17 +25,18 @@ import (
 
 var droppedHeader = []string{"old_id", "new_id", "username", "role", "object_type", "object_id"}
 
-// droppedReport reads dropped_grants.csv without its last column, grant_id, which every data row must carry.
+// droppedReport reads dropped_grants.csv without its last columns, grant_id and reason, which every data row must carry.
 func droppedReport(t *testing.T, dir string) [][]string {
 	t.Helper()
 	rows := readCSV(t, filepath.Join(dir, "dropped_grants.csv"))
-	require.Equal(t, "grant_id", rows[0][len(rows[0])-1])
+	require.Equal(t, []string{"grant_id", "reason"}, rows[0][len(rows[0])-2:])
 	out := make([][]string, 0, len(rows))
 	for i, row := range rows {
 		if i > 0 {
+			require.NotEmpty(t, row[len(row)-2], row)
 			require.NotEmpty(t, row[len(row)-1], row)
 		}
-		out = append(out, row[:len(row)-1])
+		out = append(out, row[:len(row)-2])
 	}
 	return out
 }
@@ -118,7 +119,7 @@ func TestRewriteOntoExistingAccountCopiesOnlyEasyCLARoles(t *testing.T) {
 	}
 }
 
-func TestRewriteOntoNewAccountCopiesEveryGrant(t *testing.T) {
+func TestRewriteOntoNewAccountCopiesOnlyEasyCLARoles(t *testing.T) {
 	fx, _, statePath := rewriteFixture(t)
 	fx.platform.addGrant(lfID, "grace", "role-company-admin", "")
 	fx.platform.addGrant(lfID, "heidi", "role-viewer", "")
@@ -128,7 +129,7 @@ func TestRewriteOntoNewAccountCopiesEveryGrant(t *testing.T) {
 	require.NoError(t, err)
 	var printed bytes.Buffer
 	plan.Print(&printed)
-	assert.Contains(t, printed.String(), "(created): wait org-service; copy ACS grants;")
+	assert.Contains(t, printed.String(), "(created): wait org-service; copy the EasyCLA role grants;")
 	sum, err := Execute(context.Background(), fx.deps(), opts, plan)
 	require.NoError(t, err)
 	assert.Equal(t, 1, sum.Rewritten)
@@ -137,14 +138,15 @@ func TestRewriteOntoNewAccountCopiesEveryGrant(t *testing.T) {
 		"alice:cla-manager:" + targetSFID,
 		"bob:cla-manager:proj-1|" + targetSFID,
 		"carol:cla-signatory:" + targetSFID,
-		"grace:company-admin:" + targetSFID,
-		"heidi:viewer:" + targetSFID,
 	}, targetGrants(t, fx))
 	assert.Empty(t, mustListOrgGrants(t, fx, lfID))
-	assert.Equal(t, [][]string{droppedHeader}, droppedReport(t, opts.OutDir))
+	assert.ElementsMatch(t, [][]string{
+		{lfID, targetSFID, "grace", "company-admin", objectTypeOrganization, lfID},
+		{lfID, targetSFID, "heidi", "viewer", objectTypeOrganization, lfID},
+	}, droppedReport(t, opts.OutDir)[1:])
 	journal, err := os.ReadFile(filepath.Clean(statePath))
 	require.NoError(t, err)
-	assert.Contains(t, string(journal), `"all_grants":true,"step":"done"`)
+	assert.NotContains(t, string(journal), "all_grants")
 }
 
 func TestCollapseCopiesOnlyEasyCLARoles(t *testing.T) {
@@ -174,13 +176,12 @@ func TestCollapseCopiesOnlyEasyCLARoles(t *testing.T) {
 	}, droppedReport(t, opts.OutDir))
 }
 
-func TestReplayKeepsTheGrantPolicyOfTheJournal(t *testing.T) {
+func TestReplayCopiesOnlyEasyCLARolesWhateverTheJournalSays(t *testing.T) {
 	for _, tc := range []struct {
 		name, journal string
-		copied        bool
 	}{
-		{"new Account", `"all_grants":true,`, true},
-		{"existing Account", ``, false},
+		{"journal of a new Account written before lfx-self-serve#5082", `"all_grants":true,`},
+		{"existing Account", ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx, mapping, statePath := rewriteFixture(t)
@@ -202,14 +203,8 @@ func TestReplayKeepsTheGrantPolicyOfTheJournal(t *testing.T) {
 			assert.Empty(t, mustListOrgGrants(t, fx, lfID))
 			journal, err := os.ReadFile(filepath.Clean(statePath))
 			require.NoError(t, err)
-			if tc.copied {
-				assert.Contains(t, targetGrants(t, fx), "grace:company-admin:"+targetSFID)
-				assert.Contains(t, string(journal), `"all_grants":true,"step":"done"`)
-				assert.Equal(t, [][]string{droppedHeader}, droppedReport(t, opts.OutDir))
-				return
-			}
 			assert.NotContains(t, targetGrants(t, fx), "grace:company-admin:"+targetSFID)
-			assert.NotContains(t, string(journal), "all_grants")
+			assert.NotContains(t, strings.TrimPrefix(string(journal), strings.SplitAfter(string(journal), "\n")[0]), "all_grants")
 			assert.Equal(t, [][]string{droppedHeader, {lfID, targetSFID, "grace", "company-admin", objectTypeOrganization, lfID}}, droppedReport(t, opts.OutDir))
 		})
 	}
@@ -291,9 +286,9 @@ func TestDroppedGrantsReportIsRebuiltFromTheJournal(t *testing.T) {
 	assert.Equal(t, 1, sum.Rewritten)
 
 	assert.Equal(t, [][]string{
-		append(append([]string{}, droppedHeader...), "grant_id"),
-		{lfID, targetSFID, "", "company-admin", objectTypeOrganization, lfID, "g-91"},
-		{twoLfID, twoSFID, "", "viewer", objectTypeOrganization, twoLfID, "g-92"},
+		append(append([]string{}, droppedHeader...), "grant_id", "reason"),
+		{lfID, targetSFID, "", "company-admin", objectTypeOrganization, lfID, "g-91", reasonNotEasyCLA},
+		{twoLfID, twoSFID, "", "viewer", objectTypeOrganization, twoLfID, "g-92", reasonNotEasyCLA},
 	}, readCSV(t, filepath.Join(opts.OutDir, "dropped_grants.csv")), "the list survives the crash by grant id: the journal keeps no usernames")
 	journal, err := os.ReadFile(filepath.Clean(statePath))
 	require.NoError(t, err)
@@ -324,27 +319,18 @@ func TestCollapseDecisionAppliesToTheFirstGroupOnTheAccount(t *testing.T) {
 }
 
 func TestGrantWithoutRoleNameIsNeverDeletedUncopied(t *testing.T) {
-	for _, tc := range []struct {
-		action string
-		stops  bool
-	}{{"matched", true}, {"created", false}} {
-		t.Run(tc.action, func(t *testing.T) {
+	for _, action := range []string{"matched", "created"} {
+		t.Run(action, func(t *testing.T) {
 			fx, _, statePath := rewriteFixture(t)
 			fx.platform.addGrant(lfID, "judy", "role-cla-manager", "")
 			nameless := len(fx.platform.grants[lfID]) - 1
 			fx.platform.grants[lfID][nameless].RoleName = ""
-			mapping := writeMapping(t, t.TempDir(), lfID+","+targetSFID+","+tc.action+",true")
+			mapping := writeMapping(t, t.TempDir(), lfID+","+targetSFID+","+action+",true")
 			opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, Routes: []Route{RouteRewrite}}
 			plan, err := BuildPlan(context.Background(), fx.deps(), opts)
 			require.NoError(t, err)
 			require.Len(t, plan.Rewrite, 1)
-			sum, err := Execute(context.Background(), fx.deps(), opts, plan)
-			if !tc.stops {
-				require.NoError(t, err)
-				assert.Equal(t, 1, sum.Rewritten)
-				assert.Contains(t, targetGrants(t, fx), "judy:cla-manager:"+targetSFID, "a new Account takes every grant, named or not")
-				return
-			}
+			_, err = Execute(context.Background(), fx.deps(), opts, plan)
 			require.Error(t, err)
 			assert.ErrorContains(t, plan.Rewrite[0].Err, "has no role name")
 			assert.Empty(t, fx.companies.updates, "the group stops before the row cutover")
@@ -429,8 +415,8 @@ func TestCollapseDecisionForAnotherAccountDoesNotApply(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, sum.Rewritten)
 
-	assert.Equal(t, []string{"alice:cla-manager:" + targetSFID, "alice:company-admin:" + targetSFID}, targetGrants(t, fx))
-	assert.Equal(t, [][]string{droppedHeader}, droppedReport(t, opts.OutDir))
+	assert.Equal(t, []string{"alice:cla-manager:" + targetSFID}, targetGrants(t, fx))
+	assert.Equal(t, [][]string{droppedHeader, {"lf-a", targetSFID, "alice", "company-admin", objectTypeOrganization, "lf-a"}}, droppedReport(t, opts.OutDir))
 }
 
 func TestFailedGrantStepNamesNoUser(t *testing.T) {

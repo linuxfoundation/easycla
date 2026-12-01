@@ -278,3 +278,90 @@ func TestRewriteReportsALateUncopiedGrantWhoseDeleteAnswerIsLost(t *testing.T) {
 	require.Len(t, report, 1, "the grant that was deleted although the call failed is still reported")
 	assert.Equal(t, "company-admin", report[0][3])
 }
+
+func TestDroppedGrantsReportTellsWhyAGrantWasNotCopied(t *testing.T) {
+	fx, mapping, statePath := rewriteFixture(t)
+	const user = "nomail"
+	fx.platform.oneOrg = true
+	fx.platform.addGrant(lfID, user, "role-contact", "")
+	fx.platform.addGrant(lfID, "grace", "role-company-admin", "")
+	fx.platform.createHook = func(username, _, objectType string) error {
+		if username != user || objectType != objectTypeOrganization {
+			return nil
+		}
+		for _, grant := range fx.platform.grants[lfID] {
+			if grant.Username == user && grant.ObjectTypeName == objectTypeOrganization {
+				return nil
+			}
+		}
+		return errors.New("[POST /v1/orgs/{salesforceID}/scopes][400] createOrgUsrRoleScopesBadRequest  &{Code:400 Message:organization-service - acs - user does not have valid corporate email XRequestID:efbc51f3}")
+	}
+	opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, Routes: []Route{RouteRewrite}, OutDir: t.TempDir()}
+	plan, err := BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+
+	sum, err := Execute(context.Background(), fx.deps(), opts, plan)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	rows := readCSV(t, filepath.Join(opts.OutDir, "dropped_grants.csv"))
+	reasons := map[string]string{}
+	for _, row := range rows[1:] {
+		reasons[row[2]+":"+row[3]] = row[len(row)-1]
+	}
+	assert.Equal(t, map[string]string{user + ":contact": reasonRefused, "grace:company-admin": reasonNotEasyCLA}, reasons)
+	assert.Empty(t, dropReason(""), "a journal row without a role name gets no guessed reason")
+}
+
+func TestDroppedGrantsReportKeepsTheUserOfAGrantLostByAFailedGroup(t *testing.T) {
+	fx, mapping, statePath := rewriteFixture(t)
+	const user = "frank"
+	fx.platform.oneOrg = true
+	fx.platform.addGrant(lfID, user, "role-contact", "")
+	grantID := grantIDOf(t, fx, lfID, user, "contact")
+	fx.platform.createHook = func(username, _, _ string) error {
+		if username != user {
+			return nil
+		}
+		for _, g := range fx.platform.grants[lfID] {
+			if g.Username == user {
+				return nil
+			}
+		}
+		return errors.New("org-service down")
+	}
+	opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, Routes: []Route{RouteRewrite}, OutDir: t.TempDir()}
+	plan, err := BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+
+	sum, err := Execute(context.Background(), fx.deps(), opts, plan)
+
+	require.Error(t, err)
+	assert.Equal(t, 1, sum.Failed)
+	for _, g := range mustListOrgGrants(t, fx, lfID) {
+		require.NotEqual(t, user, g.Username, "the move failed and the grant could not be put back")
+	}
+	lostRows := func() (rows [][]string) {
+		for _, row := range readCSV(t, filepath.Join(opts.OutDir, "dropped_grants.csv"))[1:] {
+			if row[6] == grantID {
+				rows = append(rows, row)
+			}
+		}
+		return rows
+	}
+	assert.Equal(t, [][]string{{lfID, targetSFID, user, "contact", objectTypeOrganization, lfID, grantID, reasonLost}}, lostRows())
+	journal, err := os.ReadFile(filepath.Clean(statePath))
+	require.NoError(t, err)
+	assert.NotContains(t, string(journal), user)
+	assert.NotContains(t, fx.out.String(), user)
+
+	fx.platform.createHook = nil
+	plan, err = BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+	sum, err = Execute(context.Background(), fx.deps(), opts, plan)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Equal(t, [][]string{{lfID, targetSFID, "", "contact", objectTypeOrganization, lfID, grantID, reasonLost}}, lostRows(),
+		"the resumed run reports the grant once, by grant id, with the reason the journal kept")
+}

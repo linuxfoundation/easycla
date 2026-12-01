@@ -233,7 +233,7 @@ func (s *service) SignatureSignedEvent(event events.DynamoDBEventRecord) error {
 			} else {
 				for _, projectCLAGroup := range projectCLAGroups {
 					pcg := projectCLAGroup // make a copy of the loop variable to use in the closure, avoids the loopclosure: loop variable projectCLAGroup captured by func literal lint error
-					eg.Go(func() error {
+					eg.Go(contained(f, "remove CLA manager designee role", func() error {
 						// Remove any roles that were previously assigned for cla-manager-designee
 						log.WithFields(f).Debugf("removing existing %s role for project: '%s' (%s) and company: '%s' (%s)",
 							utils.CLADesigneeRole, pcg.ProjectName, pcg.ProjectSFID, companyModel.CompanyName, companyModel.CompanyExternalID)
@@ -245,7 +245,7 @@ func (s *service) SignatureSignedEvent(event events.DynamoDBEventRecord) error {
 						}
 
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debug("waiting for role assignment and cleanup...")
@@ -620,7 +620,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 				for _, projectSfid := range projectSFIDList.List() {
 					// ensure that following goroutine gets a copy of projectSFID
 					projectSFID := projectSfid
-					eg.Go(func() error {
+					eg.Go(contained(f, "add CLA manager role", func() error {
 						log.WithFields(f).Debugf("Adding CLA Manager role...")
 						err := orgClient.CreateCLAUserRoleScope(ctx, *email, lfUser.Username, projectSFID, org.ID, roleID)
 						if err != nil {
@@ -630,7 +630,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 							return err
 						}
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debugf("waiting for create role assignment to complete for %d projects...", len(projectSFIDList.List()))
@@ -650,7 +650,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 				for _, projectSfid := range projectSFIDList.List() {
 					// ensure that following goroutine gets a copy of projectSFID
 					projectSFID := projectSfid
-					eg.Go(func() error {
+					eg.Go(contained(f, "remove CLA manager role", func() error {
 						scopeID, scopeErr := acs_service.GrantIDFor(grants, projectSFID+"|"+org.ID, utils.CLAManagerRole, mgr)
 						if scopeErr != nil {
 							log.WithFields(f).Warn(scopeErr)
@@ -663,7 +663,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 							return deleteErr
 						}
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debugf("waiting for delete role assignment to complete for %d projects...", len(projectSFIDList.List()))

@@ -1,9 +1,9 @@
 {
   "dependencies": {
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.9",
     "mochawesome-merge": "^4.3.0",
     "mochawesome-report-generator": "^6.2.0",
-    "prettier": "^3.0.2",
+    "prettier": "^3.10.1",
     "validator": "^13.15.22"
   }
 }

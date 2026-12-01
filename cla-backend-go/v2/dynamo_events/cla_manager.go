@@ -209,8 +209,11 @@ func (s service) assignCLAManager(ctx context.Context, email, username, companyS
 	for _, projectSFID := range projectSFIDList.List() {
 		go func(projectSFID string) {
 			defer wg.Done()
+			defer recoverEventHandler(f, "assign CLA manager role")
 			log.WithFields(f).Debugf("assigning role: %s to user: %s with email: %s for project: %s", utils.CLAManagerRole, username, email, projectSFID)
-			err := claManagerRoleScopeCreator(ctx, email, username, projectSFID, companySFID, claManagerRoleID)
+			err := contained(f, "assign CLA manager role", func() error {
+				return claManagerRoleScopeCreator(ctx, email, username, projectSFID, companySFID, claManagerRoleID)
+			})()
 			if err != nil {
 				// the signer may already hold cla-manager for this project|organization (re-sign, prior designation):
 				// not a failure, and failing here would skip the cla-manager-designee cleanup that follows

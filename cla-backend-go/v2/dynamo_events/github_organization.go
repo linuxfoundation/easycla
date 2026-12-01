@@ -169,7 +169,7 @@ func (s *service) enableBranchProtectionForGithubOrg(ctx context.Context, newGit
 		// acquire a worker token to create a new goroutine
 		workerTokens <- struct{}{}
 		// Update the branch protection in a go routine...
-		eg.Go(func() error {
+		eg.Go(contained(f, "enable GitHub branch protection", func() error {
 			defer func() {
 				<-workerTokens // release the workerToken
 			}()
@@ -179,7 +179,7 @@ func (s *service) enableBranchProtectionForGithubOrg(ctx context.Context, newGit
 				utils.GithubBranchProtectionPatternAll, repo.RepositoryName)
 			return branchProtectionRepo.EnableBranchProtection(ctx, newGitHubOrg.OrganizationName, repo.RepositoryName,
 				utils.GithubBranchProtectionPatternAll, true, []string{utils.GitHubBotName}, []string{})
-		})
+		}))
 	}
 
 	// Wait for the go routines to finish

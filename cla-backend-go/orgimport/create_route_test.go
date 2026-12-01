@@ -50,7 +50,6 @@ func TestCreateRowCreatesTheAccountAtApply(t *testing.T) {
 	assert.False(t, g.Pending())
 	assert.Empty(t, g.NewID)
 	assert.Equal(t, ActionCreated, g.Action)
-	assert.True(t, g.AllGrants, "the Account is created for this organization alone")
 	var printed bytes.Buffer
 	plan.Print(&printed)
 	assert.Contains(t, printed.String(), "PLAN rewrite "+lfID+" -> <new Account, id assigned by Apex at apply> (created)")
