@@ -24,7 +24,7 @@ import (
 // rejection and the unchanged public-account path are both exercised end-to-end without network or credentials.
 
 const (
-	emuSessionID = "unit-sid"
+	emuSessionID = "0b6f2d5e-6c1a-4f0e-9d3b-7a1c2e4f5a60"
 	emuRepoID    = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	emuProjectID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 	emuOriginURL = "https://github.com/org-a/repo/pull/3"

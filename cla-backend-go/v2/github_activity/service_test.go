@@ -187,3 +187,11 @@ func TestEventHandlerService_ProcessRepositoryEvent_HandleRepositoryTransferredA
 		})
 	}
 }
+
+// lfx-self-serve-ops#1596: a signed event with missing fields is refused or ignored, it does not panic
+func TestEventsWithMissingFieldsDoNotPanic(t *testing.T) {
+	s := &eventHandlerService{}
+	assert.Error(t, s.ProcessInstallationRepositoriesEvent(&github.InstallationRepositoriesEvent{}))
+	action := "edited"
+	assert.NoError(t, s.ProcessRepositoryEvent(&github.RepositoryEvent{Action: &action, Repo: &github.Repository{}}))
+}
