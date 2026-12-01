@@ -246,6 +246,9 @@ func (s *eventHandlerService) handleRepositoryRenamedAction(ctx context.Context,
 	if repo.ID == nil || *repo.ID == 0 {
 		return fmt.Errorf("missing repo id")
 	}
+	if repo.GetName() == "" {
+		return fmt.Errorf("missing repo name")
+	}
 	repositoryExternalID := strconv.FormatInt(*repo.ID, 10)
 	repoModel, err := s.gitV1Repository.GitHubGetRepositoryByGithubID(context.Background(), repositoryExternalID, true)
 	if err != nil {

@@ -4,12 +4,14 @@
 package github_activity
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/golang/mock/gomock"
 	"github.com/google/go-github/v93/github"
+	"github.com/linuxfoundation/easycla/cla-backend-go/emails"
 	"github.com/linuxfoundation/easycla/cla-backend-go/events"
 	eventsMock "github.com/linuxfoundation/easycla/cla-backend-go/events/mock"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
@@ -200,6 +202,9 @@ func TestEventsWithMissingFieldsDoNotPanic(t *testing.T) {
 	} {
 		assert.NoError(t, s.ProcessInstallationRepositoriesEvent(event), "an entry without its fields is logged and skipped")
 	}
+	renamed := "renamed"
+	assert.ErrorContains(t, s.ProcessRepositoryEvent(&github.RepositoryEvent{Action: &renamed, Repo: &github.Repository{ID: aws.Int64(7)}}), "missing repo name",
+		"a rename without the new name changes and records nothing")
 }
 
 // a transfer whose new organization cannot be read disables the repository and returns an error
@@ -223,7 +228,8 @@ func TestTransferredRepositoryWithoutItsNewOrganizationIsDisabled(t *testing.T) 
 			eventsService := eventsMock.NewMockService(ctrl)
 			eventsService.EXPECT().LogEventWithContext(gomock.Any(), gomock.Any()).Return()
 
-			err := newService(githubRepo, githubOrganizationRepo, eventsService, nil, nil, false).ProcessRepositoryEvent(&github.RepositoryEvent{
+			mail := &sentMail{}
+			err := newService(githubRepo, githubOrganizationRepo, eventsService, nil, mail, true).ProcessRepositoryEvent(&github.RepositoryEvent{
 				Action: aws.String("transferred"),
 				Repo:   &github.Repository{ID: aws.Int64(7), Name: aws.String("moved-repo"), HTMLURL: aws.String("new-org/moved-repo")},
 				Org:    &github.Organization{Login: aws.String(newOrg)},
@@ -231,6 +237,22 @@ func TestTransferredRepositoryWithoutItsNewOrganizationIsDisabled(t *testing.T) 
 			})
 
 			assert.ErrorContains(t, err, "fetching the new organization name : "+newOrg+" failed")
+			assert.Contains(t, mail.body, "from "+oldOrg+" Organization to "+newOrg+" Organization", "the CLA managers are told where the repository went")
 		})
 	}
+}
+
+// sentMail is an e-mail service that keeps the last notification
+type sentMail struct {
+	emails.Service
+	body string
+}
+
+func (*sentMail) GetCLAGroupTemplateParamsFromCLAGroup(string) (emails.CLAGroupTemplateParams, error) {
+	return emails.CLAGroupTemplateParams{}, nil
+}
+
+func (m *sentMail) NotifyClaManagersForClaGroupID(_ context.Context, _, _, body string) error {
+	m.body = body
+	return nil
 }

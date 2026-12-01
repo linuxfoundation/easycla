@@ -64,7 +64,7 @@ func Configure(api *operations.EasyclaAPI, service Service, eventService events.
 				originURL, err := service.GetOriginURL(ctx, srp.OrganizationID, srp.GitlabRepositoryID, srp.MergeRequestID)
 				if err != nil {
 					log.WithFields(f).WithError(err).Warn("error getting origin URL")
-					http.Error(rw, err.Error(), http.StatusInternalServerError)
+					http.Error(rw, err.Error(), originURLStatus(err))
 					return
 				}
 

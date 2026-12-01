@@ -27,6 +27,9 @@ package:
     - '!yarn.lock'
 
 custom:
+  logLevel:
+    dev: debug
+    other: info
   allowed_origins: ${file(./env.json):cla-allowed-origins-${sls:stage}, ssm:/cla-allowed-origins-${sls:stage}}
   datadog:
     dd_env:
@@ -284,9 +287,9 @@ provider:
     PLATFORM_GATEWAY_URL: ${file(./env.json):platform-gateway-url, ssm:/cla-auth0-platform-api-gw-${sls:stage}}
     PLATFORM_MAINTAINERS: ${file(./env.json):platform-maintainers, ssm:/cla-lf-platform-maintainers-${sls:stage}}
     # Set to true for verbose API logging - useful when Debugging API calls for Core Platform Services or other external services
-    # LOG_DEVEL: debug              # default is debug
     # DEBUG: false                  # default is false
     LOG_FORMAT: json
+    LOG_LEVEL: ${self:custom.logLevel.${sls:stage}, self:custom.logLevel.other}
     # GH_ORG_VALIDATION: true       # default is true/enabled
     # COMPANY_USER_VALIDATION: true # default is true/enabled
     # 08/31/2020 - SETUPTOOLS needs to be set for the Python run-time + Debian/Ubuntu (current lambda run-time),
