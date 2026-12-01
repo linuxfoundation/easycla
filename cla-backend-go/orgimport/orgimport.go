@@ -236,7 +236,7 @@ type Group struct {
 	Err          error
 	liveErr      error
 	heldBack     []acs_service.OrgGrant
-	lost         []acs_service.OrgGrant
+	Lost         []string // ids of the dropped grants whose move failed and that were not put back on the old id
 }
 
 // Summary is the one-line run result.

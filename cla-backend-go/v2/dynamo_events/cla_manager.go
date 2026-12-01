@@ -209,6 +209,7 @@ func (s service) assignCLAManager(ctx context.Context, email, username, companyS
 	for _, projectSFID := range projectSFIDList.List() {
 		go func(projectSFID string) {
 			defer wg.Done()
+			defer recoverEventHandler(f, "assign CLA manager role")
 			log.WithFields(f).Debugf("assigning role: %s to user: %s with email: %s for project: %s", utils.CLAManagerRole, username, email, projectSFID)
 			err := contained(f, "assign CLA manager role", func() error {
 				return claManagerRoleScopeCreator(ctx, email, username, projectSFID, companySFID, claManagerRoleID)

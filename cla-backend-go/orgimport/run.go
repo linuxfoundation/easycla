@@ -218,7 +218,7 @@ func replayGroups(ctx context.Context, deps Deps, inv *Inventory, state *State) 
 		if rec.NewID == "" || !IsSFID(rec.NewID) {
 			return nil, fmt.Errorf("state: unfinished group %s has no valid new_id", rec.key())
 		}
-		g := &Group{OldID: rec.OldID, Key: rec.key(), Shape: ShapeOf(rec.OldID), Route: RouteRewrite, NewID: rec.NewID, Replayed: true, Action: "replay:" + rec.Step, Dropped: rec.Dropped}
+		g := &Group{OldID: rec.OldID, Key: rec.key(), Shape: ShapeOf(rec.OldID), Route: RouteRewrite, NewID: rec.NewID, Replayed: true, Action: "replay:" + rec.Step, Dropped: rec.Dropped, Lost: rec.Lost}
 		for _, id := range rec.CompanyIDs {
 			dbRow, err := deps.Companies.GetCompanyRecord(ctx, id)
 			if err != nil {
@@ -741,7 +741,7 @@ func applyPreconditions(deps Deps, plan *Plan) error {
 
 // record appends one state line; a failure to journal is an error for the group.
 func (r *runner) record(g *Group, step, status string, err error) error {
-	rec := StateRecord{OldID: g.OldID, NewID: g.NewID, CompanyIDs: g.CompanyIDs(), Dropped: g.droppedForJournal(), Step: step, Status: status}
+	rec := StateRecord{OldID: g.OldID, NewID: g.NewID, CompanyIDs: g.CompanyIDs(), Dropped: g.droppedForJournal(), Lost: g.Lost, Step: step, Status: status}
 	if g.RowTargeted() {
 		rec.Key = g.Key
 	}

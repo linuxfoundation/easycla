@@ -324,7 +324,9 @@ func (r *runner) deleteOldGrants(ctx context.Context, g *Group) error {
 		for _, gr := range held {
 			if restoreErr := r.deps.Orgs.CreateUserRoleScope(ctx, gr.Username, g.OldID, objectTypeOrganization, g.OldID, gr.RoleID); restoreErr != nil {
 				cause = fmt.Errorf("%w; restoring %s grant %s on %s: %v", cause, firstNonEmpty(gr.RoleName, gr.RoleID), gr.GrantID, g.OldID, nameless(restoreErr, gr))
-				g.lost = append(g.lost, gr)
+				if !containsString(g.Lost, gr.GrantID) {
+					g.Lost = append(g.Lost, gr.GrantID)
+				}
 				continue
 			}
 			g.undrop(gr)

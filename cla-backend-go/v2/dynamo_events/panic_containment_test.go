@@ -180,20 +180,18 @@ func TestAssignCLAManagerReturnsAnErrorWhenAnAssignmentPanics(t *testing.T) {
 	assert.ElementsMatch(t, []string{"proj-a", "proj-b"}, attempted, "the other project is still attempted")
 }
 
-// callsOneOf reports whether the code under n calls one of the named functions
-func callsOneOf(n ast.Node, names ...string) bool {
-	found := false
-	ast.Inspect(n, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if ident, isIdent := call.Fun.(*ast.Ident); isIdent {
-				for _, name := range names {
-					found = found || ident.Name == name
-				}
-			}
+// recovers reports whether the function of a go statement defers recoverEventHandler itself
+func recovers(stmt *ast.GoStmt) bool {
+	fn, ok := stmt.Call.Fun.(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+	for _, s := range fn.Body.List {
+		if d, isDefer := s.(*ast.DeferStmt); isDefer && types.ExprString(d.Call.Fun) == "recoverEventHandler" {
+			return true
 		}
-		return !found
-	})
-	return found
+	}
+	return false
 }
 
 // lfx-self-serve-ops#1659: a goroutine that a stream handler starts must not take the process down with a panic
@@ -213,7 +211,7 @@ func TestEveryGoroutineOfTheStreamHandlersIsContained(t *testing.T) {
 			switch node := n.(type) {
 			case *ast.GoStmt:
 				goroutines++
-				assert.Truef(t, callsOneOf(node.Call, "recoverEventHandler", "contained"), "%s starts a goroutine without a recover", fset.Position(node.Pos()))
+				assert.Truef(t, recovers(node), "%s starts a goroutine without a deferred recover", fset.Position(node.Pos()))
 			case *ast.CallExpr:
 				method, ok := node.Fun.(*ast.SelectorExpr)
 				if !ok || method.Sel.Name != "Go" || len(node.Args) != 1 {

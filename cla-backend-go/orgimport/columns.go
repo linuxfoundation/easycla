@@ -105,7 +105,7 @@ var columnLegend = [][]string{
 	with("dropped_grants.csv", []string{"object_type", srcACS, opDropped, "organization | project|organization"}),
 	with("dropped_grants.csv", []string{"object_id", srcACS, opDropped, "scope of the old grant: old_id, or <project sfid>|old_id"}),
 	with("dropped_grants.csv", []string{"grant_id", srcACS, opDropped, "ACS id of the deleted grant: the only identity of it in state.jsonl and run.log"}),
-	with("dropped_grants.csv", []string{"reason", srcACS, opDropped, reasonNotEasyCLA + " = the role is never copied; " + reasonRefused + " = an EasyCLA role whose user no longer exists, has no corporate e-mail address of the organization or holds the grant in another organization; " + reasonLost + " = the group failed while it moved this grant, check it on old_id; empty = the journal has no role name"}),
+	with("dropped_grants.csv", []string{"reason", srcACS, opDropped, reasonNotEasyCLA + " = the role is never copied; " + reasonRefused + " = an EasyCLA role whose user no longer exists, has no corporate e-mail address of the organization or holds the grant in another organization; " + reasonLost + " = ACS did not take this grant on new_id and it could not be put back on old_id, check both ids (the journal keeps it by grant id, so a resumed run reports the same reason); empty = the journal has no role name"}),
 }
 
 func with(file string, col []string) []string {

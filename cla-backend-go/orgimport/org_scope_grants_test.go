@@ -341,10 +341,27 @@ func TestDroppedGrantsReportKeepsTheUserOfAGrantLostByAFailedGroup(t *testing.T)
 	for _, g := range mustListOrgGrants(t, fx, lfID) {
 		require.NotEqual(t, user, g.Username, "the move failed and the grant could not be put back")
 	}
-	assert.Contains(t, readCSV(t, filepath.Join(opts.OutDir, "dropped_grants.csv")),
-		[]string{lfID, targetSFID, user, "contact", objectTypeOrganization, lfID, grantID, reasonLost})
+	lostRows := func() (rows [][]string) {
+		for _, row := range readCSV(t, filepath.Join(opts.OutDir, "dropped_grants.csv"))[1:] {
+			if row[6] == grantID {
+				rows = append(rows, row)
+			}
+		}
+		return rows
+	}
+	assert.Equal(t, [][]string{{lfID, targetSFID, user, "contact", objectTypeOrganization, lfID, grantID, reasonLost}}, lostRows())
 	journal, err := os.ReadFile(filepath.Clean(statePath))
 	require.NoError(t, err)
 	assert.NotContains(t, string(journal), user)
 	assert.NotContains(t, fx.out.String(), user)
+
+	fx.platform.createHook = nil
+	plan, err = BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+	sum, err = Execute(context.Background(), fx.deps(), opts, plan)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Equal(t, [][]string{{lfID, targetSFID, "", "contact", objectTypeOrganization, lfID, grantID, reasonLost}}, lostRows(),
+		"the resumed run reports the grant once, by grant id, with the reason the journal kept")
 }

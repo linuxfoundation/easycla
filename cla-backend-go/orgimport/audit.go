@@ -566,21 +566,26 @@ func (p *Plan) droppedRows() [][]string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	reported := map[string]bool{}
 	for _, k := range keys {
 		rec := p.state.Last[k]
 		if rec.Step != StepDone && rec.Step != StepRegister && (rec.Step != StepCleanup || rec.Status != statusOK) {
 			continue
 		}
 		for _, gr := range rec.Dropped {
-			rows = append(rows, []string{rec.OldID, rec.NewID, users[gr.GrantID], firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, dropReason(gr.RoleName)})
+			reported[gr.GrantID] = true
+			reason := dropReason(gr.RoleName)
+			if containsString(rec.Lost, gr.GrantID) {
+				reason = reasonLost
+			}
+			rows = append(rows, []string{rec.OldID, rec.NewID, users[gr.GrantID], firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reason})
 		}
 	}
 	for _, g := range p.Groups {
-		if g.Err == nil {
-			continue
-		}
-		for _, gr := range g.lost {
-			rows = append(rows, []string{g.OldID, g.NewID, gr.Username, firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reasonLost})
+		for _, gr := range g.Dropped {
+			if containsString(g.Lost, gr.GrantID) && !reported[gr.GrantID] {
+				rows = append(rows, []string{g.OldID, g.NewID, gr.Username, firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reasonLost})
+			}
 		}
 	}
 	return rows
@@ -589,7 +594,7 @@ func (p *Plan) droppedRows() [][]string {
 const (
 	reasonNotEasyCLA = "not an EasyCLA role"
 	reasonRefused    = "refused by ACS"
-	reasonLost       = "move failed and the grant was not put back on old_id: group not finished"
+	reasonLost       = "move failed and the grant was not put back on old_id"
 )
 
 func dropReason(roleName string) string {
