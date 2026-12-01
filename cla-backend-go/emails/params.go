@@ -84,7 +84,17 @@ type CLAGroupTemplateParams struct {
 // OrgLensURL returns the Organization lens page of this CLA Group for the given company, or ""
 // when no lens base is configured, in which case templates render their Corporate Console copy
 func (claParams CLAGroupTemplateParams) OrgLensURL(companySFID string) string {
-	return utils.OrgLensURL(claParams.OrgLensBase, companySFID, claParams.CLAGroupID)
+	lensURL := utils.OrgLensURL(claParams.OrgLensBase, companySFID, claParams.CLAGroupID)
+	log.Infof("e-mail link for company %s and CLA Group %s: %s", companySFID, claParams.CLAGroupID, linkChoice(lensURL))
+	return lensURL
+}
+
+// linkChoice names the link an e-mail gets, for the log
+func linkChoice(lensURL string) string {
+	if lensURL == "" {
+		return "Corporate Console"
+	}
+	return "Organization lens"
 }
 
 // forCLAGroup keeps the CLA Group the sender named: the project lookup can answer with another CLA Group of the same foundation

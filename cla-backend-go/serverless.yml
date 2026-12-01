@@ -28,6 +28,9 @@ package:
     - '!yarn.lock'
 
 custom:
+  logLevel:
+    dev: debug
+    other: info
   allowed_origins: ${file(./env.json):cla-allowed-origins-${opt:stage}, ssm:/cla-allowed-origins-${opt:stage}}
   dynamodb:
     # Region where dynamodb is installed
@@ -275,9 +278,9 @@ provider:
     PLATFORM_AUTH0_AUDIENCE: ${file(./env.json):cla-auth0-platform-audience, ssm:/cla-auth0-platform-audience-${opt:stage}}
     PLATFORM_GATEWAY_URL: ${file(./env.json):platform-gateway-url, ssm:/cla-auth0-platform-api-gw-${opt:stage}}
     # Set to true for verbose API logging - useful when Debugging API calls for Core Platform Services or other external services
-    # LOG_DEVEL: debug              # default is debug
     # DEBUG: false                  # default is false
     LOG_FORMAT: json
+    LOG_LEVEL: ${self:custom.logLevel.${opt:stage}, self:custom.logLevel.other}
     # GH_ORG_VALIDATION: true       # default is true/enabled
     # COMPANY_USER_VALIDATION: true # default is true/enabled
     # 08/31/2020 - SETUPTOOLS needs to be set for the Python run-time + Debian/Ubuntu (current lambda run-time),

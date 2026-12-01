@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/google/uuid"
+
+	"github.com/linuxfoundation/easycla/cla-backend-legacy/internal/logging"
 )
 
 // SNSService publishes an email event to an SNS topic.
@@ -51,6 +53,9 @@ func (s *SNSService) Send(ctx context.Context, subject, body string, recipients 
 		TopicArn: aws.String(s.topicARN),
 		Message:  aws.String(msg),
 	})
+	if err == nil {
+		logging.Infof("e-mail published to SNS for %d recipient(s)", len(recipients))
+	}
 	return err
 }
 

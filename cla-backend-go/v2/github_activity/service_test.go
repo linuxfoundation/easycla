@@ -4,12 +4,14 @@
 package github_activity
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/golang/mock/gomock"
 	"github.com/google/go-github/v93/github"
+	"github.com/linuxfoundation/easycla/cla-backend-go/emails"
 	"github.com/linuxfoundation/easycla/cla-backend-go/events"
 	eventsMock "github.com/linuxfoundation/easycla/cla-backend-go/events/mock"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
@@ -186,4 +188,96 @@ func TestEventHandlerService_ProcessRepositoryEvent_HandleRepositoryTransferredA
 			}
 		})
 	}
+}
+
+// lfx-self-serve-ops#1596: a signed event with missing fields is refused or ignored, it does not panic
+func TestEventsWithMissingFieldsDoNotPanic(t *testing.T) {
+	s := &eventHandlerService{}
+	assert.Error(t, s.ProcessInstallationRepositoriesEvent(&github.InstallationRepositoriesEvent{}))
+	action := "edited"
+	assert.NoError(t, s.ProcessRepositoryEvent(&github.RepositoryEvent{Action: &action, Repo: &github.Repository{}}))
+	for _, event := range []*github.InstallationRepositoriesEvent{
+		{Action: aws.String("added"), RepositoriesAdded: []*github.Repository{nil, {}}},
+		{Action: aws.String("removed"), RepositoriesRemoved: []*github.Repository{nil, {}}},
+	} {
+		assert.NoError(t, s.ProcessInstallationRepositoriesEvent(event), "an entry without its fields is logged and skipped")
+	}
+	renamed := "renamed"
+	assert.ErrorContains(t, s.ProcessRepositoryEvent(&github.RepositoryEvent{Action: &renamed, Repo: &github.Repository{ID: aws.Int64(7)}}), "missing repo name",
+		"a rename without the new name changes and records nothing")
+}
+
+// a transfer whose new organization cannot be read disables the repository and returns an error
+func TestTransferredRepositoryWithoutItsNewOrganizationIsDisabled(t *testing.T) {
+	const repositoryID, repositoryName, oldOrg, newOrg = "9a3f0c1e-58d2-4b7a-8f43-0d2a6c5e7b19", "old-org/moved-repo", "old-org", "new-org"
+	for _, tc := range []struct {
+		name      string
+		lookupErr error
+	}{{"the lookup fails", fmt.Errorf("table unavailable")}, {"the organization is not known", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			githubOrganizationRepo := githubOrgMock.NewMockRepositoryInterface(ctrl)
+			githubRepo := mock.NewMockRepositoryInterface(ctrl)
+			githubRepo.EXPECT().GitHubGetRepositoryByGithubID(gomock.Any(), "7", true).Return(&models.GithubRepository{
+				Enabled: true, RepositoryExternalID: 7, RepositoryID: repositoryID, RepositoryName: repositoryName, RepositoryOrganizationName: oldOrg,
+			}, nil)
+			githubOrganizationRepo.EXPECT().GetGitHubOrganization(gomock.Any(), oldOrg).Return(&models.GithubOrganization{OrganizationName: oldOrg}, nil)
+			githubOrganizationRepo.EXPECT().GetGitHubOrganization(gomock.Any(), newOrg).Return(nil, tc.lookupErr)
+			githubRepo.EXPECT().GitHubDisableRepository(gomock.Any(), repositoryID).Return(nil)
+			eventsService := eventsMock.NewMockService(ctrl)
+			eventsService.EXPECT().LogEventWithContext(gomock.Any(), gomock.Any()).Return()
+
+			mail := &sentMail{}
+			err := newService(githubRepo, githubOrganizationRepo, eventsService, nil, mail, true).ProcessRepositoryEvent(&github.RepositoryEvent{
+				Action: aws.String("transferred"),
+				Repo:   &github.Repository{ID: aws.Int64(7), Name: aws.String("moved-repo"), HTMLURL: aws.String("new-org/moved-repo")},
+				Org:    &github.Organization{Login: aws.String(newOrg)},
+				Sender: &github.User{Login: aws.String("octocat")},
+			})
+
+			assert.ErrorContains(t, err, "fetching the new organization name : "+newOrg+" failed")
+			assert.Contains(t, mail.body, "from "+oldOrg+" Organization to "+newOrg+" Organization", "the CLA managers are told where the repository went")
+		})
+	}
+}
+
+// a removal event without the repository's full name records the name EasyCLA has stored
+func TestRemovedRepositoryEventKeepsTheStoredName(t *testing.T) {
+	const repositoryID, storedName = "5d0b7c1e-2f4a-4c3d-9e8f-1a2b3c4d5e6f", "stored-org/stored-repo"
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	githubRepo := mock.NewMockRepositoryInterface(ctrl)
+	githubRepo.EXPECT().GitHubGetRepositoryByExternalID(gomock.Any(), "9").Return(&models.GithubRepository{Enabled: true, RepositoryID: repositoryID, RepositoryName: storedName}, nil)
+	githubRepo.EXPECT().GitHubSetRemoteDeletedRepository(gomock.Any(), repositoryID, true, true).Return(nil)
+	githubRepo.EXPECT().GitHubDisableRepository(gomock.Any(), repositoryID).Return(nil)
+	eventsService := eventsMock.NewMockService(ctrl)
+	eventsService.EXPECT().LogEventWithContext(gomock.Any(), &events.LogEventArgs{
+		EventType: events.RepositoryDisabled,
+		UserID:    "octocat",
+		EventData: &events.RepositoryDisabledEventData{RepositoryName: storedName},
+	}).Return()
+
+	err := newService(githubRepo, nil, eventsService, nil, nil, false).ProcessRepositoryEvent(&github.RepositoryEvent{
+		Action: aws.String("deleted"),
+		Repo:   &github.Repository{ID: aws.Int64(9)},
+		Sender: &github.User{Login: aws.String("octocat")},
+	})
+
+	assert.NoError(t, err)
+}
+
+// sentMail is an e-mail service that keeps the last notification
+type sentMail struct {
+	emails.Service
+	body string
+}
+
+func (*sentMail) GetCLAGroupTemplateParamsFromCLAGroup(string) (emails.CLAGroupTemplateParams, error) {
+	return emails.CLAGroupTemplateParams{}, nil
+}
+
+func (m *sentMail) NotifyClaManagersForClaGroupID(_ context.Context, _, _, body string) error {
+	m.body = body
+	return nil
 }

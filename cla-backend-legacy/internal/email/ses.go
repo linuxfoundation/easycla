@@ -12,6 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/ses/types"
+
+	"github.com/linuxfoundation/easycla/cla-backend-legacy/internal/logging"
 )
 
 // SESService sends an email using Amazon SES.
@@ -50,5 +52,8 @@ func (s *SESService) Send(ctx context.Context, subject, body string, recipients 
 			},
 		},
 	})
+	if err == nil {
+		logging.Infof("e-mail sent through SES to %d recipient(s)", len(recipients))
+	}
 	return err
 }
