@@ -58,7 +58,7 @@ func gatewayError(err error) bool {
 	return false
 }
 
-// easyCLARoles are the only roles copied to an Account that existed before the rewrite (lfx-self-serve #5081).
+// easyCLARoles are the only roles copied to the new id (lfx-self-serve #5081).
 var easyCLARoles = map[string]bool{"cla-manager": true, "cla-manager-designee": true, "cla-signatory": true, "contributor": true, "contact": true}
 
 // rewrite runs steps 6-10 for one group; every step is idempotent so a restart converges. The
@@ -206,7 +206,7 @@ func (r *runner) listGrantPair(ctx context.Context, g *Group) ([]acs_service.Org
 
 // ensureGrant creates the old grant's counterpart on the new org unless it already exists (a grant
 // without a role is unusable and skipped); it reports whether a grant was created. A grant without
-// a username - or, when only the EasyCLA roles are copied, without a role name - fails the step so that it is never deleted uncopied.
+// a username or without a role name fails the step so that it is never deleted uncopied.
 func (r *runner) ensureGrant(ctx context.Context, g *Group, gr acs_service.OrgGrant, have map[string]bool) (bool, error) {
 	if gr.RoleID == "" {
 		return false, nil
@@ -218,7 +218,7 @@ func (r *runner) ensureGrant(ctx context.Context, g *Group, gr acs_service.OrgGr
 	if have[key] {
 		return false, nil
 	}
-	if !g.AllGrants && !easyCLARoles[gr.RoleName] {
+	if !easyCLARoles[gr.RoleName] {
 		if gr.RoleName == "" {
 			return false, fmt.Errorf("grant %s (role %s) on %s has no role name: cannot tell whether it is copied to %s", gr.GrantID, gr.RoleID, g.OldID, g.NewID)
 		}
@@ -324,6 +324,7 @@ func (r *runner) deleteOldGrants(ctx context.Context, g *Group) error {
 		for _, gr := range held {
 			if restoreErr := r.deps.Orgs.CreateUserRoleScope(ctx, gr.Username, g.OldID, objectTypeOrganization, g.OldID, gr.RoleID); restoreErr != nil {
 				cause = fmt.Errorf("%w; restoring %s grant %s on %s: %v", cause, firstNonEmpty(gr.RoleName, gr.RoleID), gr.GrantID, g.OldID, nameless(restoreErr, gr))
+				g.lost = append(g.lost, gr)
 				continue
 			}
 			g.undrop(gr)

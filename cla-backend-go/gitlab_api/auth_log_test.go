@@ -4,6 +4,7 @@
 package gitlab
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -78,7 +79,15 @@ func TestWithoutURLKeepsTheCredentialsOutOfATransportError(t *testing.T) {
 func TestOauthCallsSendTheCredentialsInTheBodyAndNeverLogThem(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"gitlab":{"app_client_id":"app-id-1234","app_client_secret":"s3cr3t-value","app_redirect_uri":"https://easycla.invalid/callback"}}`), 0600))
-	_, err := config.LoadConfig(path, nil, "")
+	previous, err := json.Marshal(config.GetConfig())
+	require.NoError(t, err)
+	previousPath := filepath.Join(t.TempDir(), "previous.json")
+	require.NoError(t, os.WriteFile(previousPath, previous, 0o600))
+	t.Cleanup(func() {
+		_, restoreErr := config.LoadConfig(previousPath, nil, "")
+		assert.NoError(t, restoreErr)
+	})
+	_, err = config.LoadConfig(path, nil, "")
 	require.NoError(t, err)
 	logger := log.GetLogger()
 	oldLevel := logger.GetLevel()

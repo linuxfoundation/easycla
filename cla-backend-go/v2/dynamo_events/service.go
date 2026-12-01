@@ -267,6 +267,19 @@ func recoverEventHandler(fields logrus.Fields, key string) {
 	}
 }
 
+// contained turns a panic of a task that a handler starts into the error of that task
+func contained(fields logrus.Fields, key string, task func() error) func() error {
+	return func() (err error) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.WithFields(fields).WithField("key", key).Errorf("panic in a stream event handler: %v\n%s", rec, debug.Stack())
+				err = fmt.Errorf("panic in %s: %v", key, rec)
+			}
+		}()
+		return task()
+	}
+}
+
 // UnmarshalStreamImage converts events.DynamoDBAttributeValue to struct
 func unmarshalStreamImage(attribute map[string]events.DynamoDBAttributeValue, out interface{}) error {
 	dbAttrMap := make(map[string]*dynamodb.AttributeValue)

@@ -551,7 +551,7 @@ func writeIngestReports(dir string, plan *Plan) error {
 // droppedRows lists, from the journal, the grants deleted without a copy by every rewrite whose cleanup finished;
 // the journal holds no usernames, so only the grants this run saw carry one.
 func (p *Plan) droppedRows() [][]string {
-	rows := [][]string{{"old_id", "new_id", "username", "role", "object_type", "object_id", "grant_id"}}
+	rows := [][]string{{"old_id", "new_id", "username", "role", "object_type", "object_id", "grant_id", "reason"}}
 	if p.state == nil {
 		return rows
 	}
@@ -572,10 +572,34 @@ func (p *Plan) droppedRows() [][]string {
 			continue
 		}
 		for _, gr := range rec.Dropped {
-			rows = append(rows, []string{rec.OldID, rec.NewID, users[gr.GrantID], firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID})
+			rows = append(rows, []string{rec.OldID, rec.NewID, users[gr.GrantID], firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, dropReason(gr.RoleName)})
+		}
+	}
+	for _, g := range p.Groups {
+		if g.Err == nil {
+			continue
+		}
+		for _, gr := range g.lost {
+			rows = append(rows, []string{g.OldID, g.NewID, gr.Username, firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reasonLost})
 		}
 	}
 	return rows
+}
+
+const (
+	reasonNotEasyCLA = "not an EasyCLA role"
+	reasonRefused    = "refused by ACS"
+	reasonLost       = "move failed and the grant was not put back on old_id: group not finished"
+)
+
+func dropReason(roleName string) string {
+	switch {
+	case roleName == "":
+		return ""
+	case easyCLARoles[roleName]:
+		return reasonRefused
+	}
+	return reasonNotEasyCLA
 }
 
 // domainOf returns the group's website domain and "true"/"false" for the shared-domain flag.

@@ -15,7 +15,7 @@ For every EasyCLA company with an **active CCLA** (`signature_type=ccla`, `signa
 | Route | When | What happens (apply mode) |
 |---|---|---|
 | `register` | `company_external_id` is a live Salesforce account id (`001…`, 15/18 chars) | `POST /b2b_orgs {"sfid": id}` on the LFX v2 member-service (idempotent) |
-| `rewrite` | id is `lf…` (legacy console) or a dead `001…` account | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy ACS grants old→new (only the EasyCLA roles when the Account existed before, see the safety rules), rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
+| `rewrite` | id is `lf…` (legacy console) or a dead `001…` account | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy the EasyCLA role grants old→new (see the safety rules), rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
 | `manual` | empty/invalid id, ambiguous/unapproved mapping, collision on the target Account without a decision (§4.1), no/shared website on the Apex path | nothing; listed with `manual_reason` and a suggested action |
 
 A **group** is every company row sharing one `company_external_id` (signing entities of one organization); it is
@@ -36,10 +36,9 @@ Safety rules:
   cannot be copied while it exists on the old id: it is created on the new id right after the old grants are deleted, and a user who holds an
   organization role in a third organization keeps that one - the grant is then listed in `dropped_grants.csv`.
   A grant of a user who no longer exists on the platform cannot be created anywhere: it is deleted with the others and listed there too.
-- On an Account that existed before the rewrite or is shared (`matched`, or an old id under a collapse decision) only `cla-manager`, `cla-manager-designee`,
-  `cla-signatory`, `contributor` and `contact` are copied; every other role (`company-admin`, `viewer`) is deleted with the old id and listed in
-  `dropped_grants.csv`; the journal keeps the list by grant id, so a resumed run still reports it. An Account created for one group alone (`created`)
-  receives every grant - unless another old id has been mapped onto it by the time an interrupted group is resumed.
+- Only `cla-manager`, `cla-manager-designee`, `cla-signatory`, `contributor` and `contact` are copied, also to an Account the run creates; every other
+  role (`company-admin`, `viewer`) is deleted with the old id and listed in `dropped_grants.csv`; the journal keeps the list by grant id, so a resumed
+  run still reports it.
 - An apply that could not finish is refused before its first write: rewrites without `--state`, or any register/rewrite without member-service.
 - `register` is stateless and needs no Salesforce input — it is the only route ever scheduled (§6).
 
@@ -190,9 +189,10 @@ Files (all rewritten after apply with the final state):
 - `plan.csv` — `key, old_id, id_shape, route, manual_reason, live, org_service, website, domain, shared_domain, new_id, action, decision, reviewer, company_ids, company_names, error, suggested_account`.
 - `manual_actions.csv` — one row per manual/pending/failed group with `reason`, `suggested_action` (what a human must do next) and `suggested_account` (§3.1).
 - `targets.csv` — rewrite destinations grouped by Account: `target_sfid, groups, old_ids, company_ids, company_names, existing_rows, decision, reviewer, status(ok|needs_decision|distinct_conflict|target_forms_differ)`.
-- `dropped_grants.csv` (written at the end of an apply only) — `old_id, new_id, username, role, object_type, object_id, grant_id`: every grant the rewrites
+- `dropped_grants.csv` (written at the end of an apply only) — `old_id, new_id, username, role, object_type, object_id, grant_id, reason`: every grant the rewrites
   recorded in `--state` deleted on an old id without a copy on the target (safety rules, §1); grant one on `new_id` by hand if it is needed. `username` is
-  filled for the grants this run deleted; a row carried from the journal of an earlier or interrupted run has only its `grant_id`.
+  filled for the grants this run deleted; a row carried from the journal of an earlier or interrupted run has only its `grant_id`. A grant that a
+  failed group was moving and could not put back on the old id is listed too, with its `username`, so the name is not lost before the resumed run.
 - `to_salesforce.csv` — `old_id, name, website, ccla_signed_date, domain, shared_domain, suggested_account` — the hand-off to sales ops (§4).
 - `columns.csv` — the column legend (§3.1), covering every file above.
 

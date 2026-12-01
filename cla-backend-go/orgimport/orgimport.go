@@ -224,7 +224,6 @@ type Group struct {
 	Duplicate    bool
 	NewID        string
 	Action       string
-	AllGrants    bool // the target Account was created for this group alone
 	Dropped      []acs_service.OrgGrant
 	Org          *Org
 	OrgStatus    string
@@ -237,6 +236,7 @@ type Group struct {
 	Err          error
 	liveErr      error
 	heldBack     []acs_service.OrgGrant
+	lost         []acs_service.OrgGrant
 }
 
 // Summary is the one-line run result.
