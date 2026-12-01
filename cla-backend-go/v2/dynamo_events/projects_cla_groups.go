@@ -409,6 +409,7 @@ func (s *service) addCLAManagerDesigneePermissions(ctx context.Context, claGroup
 		for _, userScope := range userScopes {
 			go func(userScope acsService.UserScope) {
 				defer wg.Done()
+				defer recoverEventHandler(f, "add CLA manager designee role")
 
 				orgID := strings.Split(userScope.ObjectID, "|")[1]
 				email := userScope.Email
@@ -572,6 +573,7 @@ func (s *service) addCLAManagerPermissions(ctx context.Context, claGroupID, proj
 			signatureUserModel := signatureUserModel
 			go func(signatureUserModel models.User) {
 				defer wg.Done()
+				defer recoverEventHandler(f, "add CLA manager role")
 
 				log.WithFields(f).Debugf("looking up existing CLA manager by LF username: %s...", signatureUserModel.LfUsername)
 				userModel, userLookupErr := userClient.GetUserByUsername(signatureUserModel.LfUsername)

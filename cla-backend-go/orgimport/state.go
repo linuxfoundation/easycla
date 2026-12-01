@@ -21,8 +21,8 @@ type StateRecord struct {
 	Key        string                 `json:"key,omitempty"`
 	NewID      string                 `json:"new_id"`
 	CompanyIDs []string               `json:"company_ids"`
-	AllGrants  bool                   `json:"all_grants,omitempty"`
 	Dropped    []acs_service.OrgGrant `json:"dropped,omitempty"`
+	Lost       []string               `json:"lost,omitempty"`
 	Step       string                 `json:"step"`
 	TS         string                 `json:"ts"`
 	Status     string                 `json:"status"`
