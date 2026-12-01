@@ -938,6 +938,7 @@ func TestGetMyClasIclaValidity(t *testing.T) {
 	assert.True(t, valid.PdfAvailable)
 	assert.True(t, valid.Approved)
 	assert.Equal(t, int64(2), valid.DocumentMajorVersion)
+	assert.Empty(t, valid.CclaSignatureID, "ICLAs carry no covering CCLA")
 
 	invalidated := result.Clas[byID["sig-2"]]
 	assert.False(t, invalidated.Valid)
@@ -992,6 +993,8 @@ func TestGetMyClasEclaValidity(t *testing.T) {
 	assert.Equal(t, "company-1", covered.CompanyID)
 	assert.Equal(t, "0014100000Te1EXAAA", covered.CompanySFID)
 	assert.Empty(t, byID["sig-3"].CompanySFID, "a company with no external id omits it")
+	assert.Equal(t, "ccla-1", covered.CclaSignatureID)
+	assert.Empty(t, byID["sig-3"].CclaSignatureID, "no covering CCLA omits it")
 
 	assert.False(t, byID["sig-2"].Valid, "sanctioned company invalidates the ECLA")
 	assert.Equal(t, models.MyClaStatusRevoked, byID["sig-2"].Status)
