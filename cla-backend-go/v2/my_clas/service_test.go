@@ -948,7 +948,7 @@ func TestGetMyClasIclaValidity(t *testing.T) {
 func TestGetMyClasEclaValidity(t *testing.T) {
 	userA := &v1Models.User{UserID: "user-a", LfUsername: "someone"}
 	companies := &fakeCompanies{byID: map[string]*v1Models.Company{
-		"company-1": {CompanyID: "company-1", CompanyName: "Good Corp", SigningEntityName: "Good Corp LLC"},
+		"company-1": {CompanyID: "company-1", CompanyExternalID: "0014100000Te1EXAAA", CompanyName: "Good Corp", SigningEntityName: "Good Corp LLC"},
 		"company-2": {CompanyID: "company-2", CompanyName: "Sanctioned Corp", IsSanctioned: true},
 		"company-3": {CompanyID: "company-3", CompanyName: "No CCLA Corp"},
 	}}
@@ -990,6 +990,8 @@ func TestGetMyClasEclaValidity(t *testing.T) {
 	assert.Equal(t, "Good Corp", covered.CompanyName)
 	assert.Equal(t, "Good Corp LLC", covered.SigningEntityName)
 	assert.Equal(t, "company-1", covered.CompanyID)
+	assert.Equal(t, "0014100000Te1EXAAA", covered.CompanySFID)
+	assert.Empty(t, byID["sig-3"].CompanySFID, "a company with no external id omits it")
 
 	assert.False(t, byID["sig-2"].Valid, "sanctioned company invalidates the ECLA")
 	assert.Equal(t, models.MyClaStatusRevoked, byID["sig-2"].Status)
@@ -1000,6 +1002,7 @@ func TestGetMyClasEclaValidity(t *testing.T) {
 	assert.False(t, byID["sig-5"].Valid, "unknown company invalidates the ECLA")
 	assert.Equal(t, models.MyClaStatusUnknown, byID["sig-5"].Status)
 	assert.Empty(t, byID["sig-5"].CompanyName)
+	assert.Empty(t, byID["sig-5"].CompanySFID)
 }
 
 func TestGetMyClasEclaNotOnCurrentApprovalList(t *testing.T) {

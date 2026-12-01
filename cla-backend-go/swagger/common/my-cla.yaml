@@ -43,6 +43,11 @@ properties:
   companyID:
     type: string
     description: Employer company ID (UUID), employee acknowledgments only
+  companySFID:
+    type: string
+    description: >
+      Employer Salesforce account id (the company's external id), employee acknowledgments only.
+      Omitted when the company has none
   companyName:
     type: string
     description: Employer company name, employee acknowledgments only
