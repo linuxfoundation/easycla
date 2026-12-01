@@ -151,8 +151,10 @@ func (a *orgLensAccounts) lensURL(ctx context.Context, base, companySFID, claGro
 	companySFID = canonicalAccountID(strings.TrimSpace(companySFID))
 	lensURL := orgLensURL(base, companySFID, claGroupID)
 	if lensURL == "" || !a.live(ctx, companySFID) {
+		logging.Infof("e-mail link for company %s and CLA Group %s: Corporate Console", companySFID, claGroupID)
 		return ""
 	}
+	logging.Infof("e-mail link for company %s and CLA Group %s: Organization lens", companySFID, claGroupID)
 	return lensURL
 }
 

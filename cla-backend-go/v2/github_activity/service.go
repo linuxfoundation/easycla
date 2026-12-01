@@ -84,7 +84,7 @@ func (s *eventHandlerService) ProcessRepositoryEvent(event *github.RepositoryEve
 		return fmt.Errorf("missing repository object in event payload")
 	}
 
-	log.Debugf("ProcessRepositoryEvent called for action : %s for repository : %s", *event.Action, *event.Repo.Name)
+	log.Debugf("ProcessRepositoryEvent called for action : %s for repository : %s", *event.Action, event.Repo.GetName())
 	switch *event.Action {
 	case "created":
 		return s.handleRepositoryAddedAction(ctx, event.Sender, event.Repo)
@@ -108,6 +108,9 @@ func (s *eventHandlerService) ProcessRepositoryEvent(event *github.RepositoryEve
 }
 
 func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, sender *github.User, repo *github.Repository) error {
+	if repo == nil {
+		return fmt.Errorf("missing repository object in event payload")
+	}
 	f := logrus.Fields{
 		"functionName":   "v2.github_activity.service.handleRepositoryAddedAction",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
@@ -117,18 +120,18 @@ func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, s
 		return fmt.Errorf("missing repo id")
 	}
 
-	if repo.Name == nil || *repo.Name == "" {
+	if repo.Name == nil || repo.GetName() == "" {
 		return fmt.Errorf("repo name is missing")
 	}
 
-	if repo.FullName == nil || *repo.FullName == "" {
+	if repo.FullName == nil || repo.GetFullName() == "" {
 		return fmt.Errorf("repo full name missing")
 	}
 
 	repoModel, err := s.autoEnableService.CreateAutoEnabledRepository(repo)
 	if err != nil {
 		if errors.Is(err, dynamo_events.ErrAutoEnabledOff) {
-			log.WithFields(f).Warnf("autoEnable is off for this repo : %s can't continue", *repo.FullName)
+			log.WithFields(f).Warnf("autoEnable is off for this repo : %s can't continue", repo.GetFullName())
 			return nil
 		}
 		return err
@@ -138,20 +141,20 @@ func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, s
 		log.WithFields(f).Warnf("notifyCLAManager for autoEnabled repo : %s for claGroup : %s failed : %v", repoModel.RepositoryName, repoModel.RepositoryClaGroupID, err)
 	}
 
-	if sender == nil || sender.Login == nil || *sender.Login == "" {
+	if sender == nil || sender.Login == nil || sender.GetLogin() == "" {
 		log.WithFields(f).Warnf("not able to send event empty sender")
 		return nil
 	}
 
 	// sending the log event for the added repository
-	log.Debugf("handleRepositoryAddedAction sending RepositoryAdded Event for repo %s", *repo.FullName)
+	log.Debugf("handleRepositoryAddedAction sending RepositoryAdded Event for repo %s", repo.GetFullName())
 	s.eventService.LogEventWithContext(ctx, &events.LogEventArgs{
 		EventType:   events.RepositoryAdded,
 		ProjectSFID: repoModel.RepositoryProjectSfid,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
-		UserID:      *sender.Login,
+		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryAddedEventData{
-			RepositoryName: *repo.FullName,
+			RepositoryName: repo.GetFullName(),
 		},
 	})
 
@@ -159,6 +162,9 @@ func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, s
 }
 
 func (s *eventHandlerService) handleRepositoryRemovedAction(ctx context.Context, sender *github.User, repo *github.Repository) error {
+	if repo == nil {
+		return fmt.Errorf("missing repository object in event payload")
+	}
 	f := logrus.Fields{
 		"functionName":   "v2.github_activity.service.handleRepositoryRemovedAction",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
@@ -171,36 +177,40 @@ func (s *eventHandlerService) handleRepositoryRemovedAction(ctx context.Context,
 	repoModel, err := s.gitV1Repository.GitHubGetRepositoryByExternalID(context.Background(), repositoryExternalID)
 	if err != nil {
 		if _, ok := err.(*utils.GitHubRepositoryNotFound); ok {
-			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", *repo.FullName)
+			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", repo.GetFullName())
 			return nil
 		}
-		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", *repo.FullName, repositoryExternalID, err)
+		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", repo.GetFullName(), repositoryExternalID, err)
 	}
 	if !repoModel.Enabled {
 		log.WithFields(f).Infof("repo : %s already disabled, set repository as remote deleted", repoModel.RepositoryID)
 		err = s.gitV1Repository.GitHubSetRemoteDeletedRepository(ctx, repoModel.RepositoryID, true, false)
 		if err != nil {
-			return fmt.Errorf("setting repo : %s remote deleted failed : %v", *repo.FullName, err)
+			return fmt.Errorf("setting repo : %s remote deleted failed : %v", repo.GetFullName(), err)
 		}
 		return nil
 	}
 	err = s.gitV1Repository.GitHubSetRemoteDeletedRepository(ctx, repoModel.RepositoryID, true, true)
 	if err != nil {
-		return fmt.Errorf("setting repo : %s remote deleted failed : %v", *repo.FullName, err)
+		return fmt.Errorf("setting repo : %s remote deleted failed : %v", repo.GetFullName(), err)
 	}
 	log.WithFields(f).Infof("disabling repo : %s", repoModel.RepositoryID)
 	if err := s.gitV1Repository.GitHubDisableRepository(context.Background(), repoModel.RepositoryID); err != nil {
-		log.WithFields(f).Warnf("disabling repo : %s failed : %v", *repo.FullName, err)
+		log.WithFields(f).Warnf("disabling repo : %s failed : %v", repo.GetFullName(), err)
 		return err
+	}
+	repositoryName := repo.GetFullName()
+	if repositoryName == "" {
+		repositoryName = repoModel.RepositoryName
 	}
 	// sending event for the action
 	s.eventService.LogEventWithContext(ctx, &events.LogEventArgs{
 		EventType:   events.RepositoryDisabled,
 		ProjectSFID: repoModel.RepositoryProjectSfid,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
-		UserID:      *sender.Login,
+		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryDisabledEventData{
-			RepositoryName: *repo.FullName,
+			RepositoryName: repositoryName,
 		},
 	})
 
@@ -240,23 +250,26 @@ func (s *eventHandlerService) handleRepositoryRenamedAction(ctx context.Context,
 	if repo.ID == nil || *repo.ID == 0 {
 		return fmt.Errorf("missing repo id")
 	}
+	if repo.GetName() == "" {
+		return fmt.Errorf("missing repo name")
+	}
 	repositoryExternalID := strconv.FormatInt(*repo.ID, 10)
 	repoModel, err := s.gitV1Repository.GitHubGetRepositoryByGithubID(context.Background(), repositoryExternalID, true)
 	if err != nil {
 		if _, ok := err.(*utils.GitHubRepositoryNotFound); ok {
-			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", *repo.FullName)
+			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", repo.GetFullName())
 			return nil
 		}
-		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", *repo.FullName, repositoryExternalID, err)
+		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", repo.GetFullName(), repositoryExternalID, err)
 	}
 
-	log.WithFields(f).Infof("renaming Github Repository from : %s to : %s", repoModel.RepositoryName, *repo.Name)
+	log.WithFields(f).Infof("renaming Github Repository from : %s to : %s", repoModel.RepositoryName, repo.GetName())
 
 	if _, err := s.gitV1Repository.GitHubUpdateRepository(ctx, repoModel.RepositoryID, "", "", &models.GithubRepositoryInput{
 		RepositoryName: repo.Name,
 		Note:           "repository was renamed externally",
 	}); err != nil {
-		log.WithFields(f).Warnf("renaming repo : %s failed : %v", *repo.FullName, err)
+		log.WithFields(f).Warnf("renaming repo : %s failed : %v", repo.GetFullName(), err)
 		return err
 	}
 
@@ -269,9 +282,9 @@ func (s *eventHandlerService) handleRepositoryRenamedAction(ctx context.Context,
 		EventType:   events.RepositoryRenamed,
 		ProjectSFID: repoModel.RepositoryProjectSfid,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
-		UserID:      *sender.Login,
+		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryRenamedEventData{
-			NewRepositoryName: *repo.Name,
+			NewRepositoryName: repo.GetName(),
 			OldRepositoryName: repoModel.RepositoryName,
 		},
 	})
@@ -285,7 +298,7 @@ func (s *eventHandlerService) handleRepositoryRenamedAction(ctx context.Context,
 				},
 				RepositoryName: repoModel.RepositoryName,
 			},
-			NewRepositoryName: *repo.Name,
+			NewRepositoryName: repo.GetName(),
 			OldRepositoryName: repoModel.RepositoryName,
 		})
 
@@ -307,10 +320,10 @@ func (s *eventHandlerService) handleRepositoryTransferredAction(ctx context.Cont
 	if repo.Name == nil {
 		return fmt.Errorf("missing repo name can't proceed with transfer")
 	}
-	repoName := *repo.Name
+	repoName := repo.GetName()
 
 	if org.Login == nil {
-		return fmt.Errorf("missing organization login information can't proceed with transferring the rpo : %s", *org.Name)
+		return fmt.Errorf("missing organization login information can't proceed with transferring the rpo : %s", org.GetName())
 	}
 
 	f := logrus.Fields{
@@ -353,8 +366,8 @@ func (s *eventHandlerService) handleRepositoryTransferredAction(ctx context.Cont
 	}
 
 	newGithubOrg, err := s.githubOrgRepo.GetGitHubOrganization(ctx, newOrganizationName)
-	if err != nil {
-		disabledErr := s.disableFailedTransferRepo(ctx, sender, f, repoModel, oldGithubOrg, newGithubOrg)
+	if err != nil || newGithubOrg == nil {
+		disabledErr := s.disableFailedTransferRepo(ctx, sender, f, repoModel, oldGithubOrg, &models.GithubOrganization{OrganizationName: newOrganizationName})
 		if disabledErr != nil {
 			return disabledErr
 		}
@@ -387,7 +400,7 @@ func (s *eventHandlerService) handleRepositoryTransferredAction(ctx context.Cont
 		EventType:   events.RepositoryTransferred,
 		ProjectSFID: repoModel.RepositoryProjectSfid,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
-		UserID:      *sender.Login,
+		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryTransferredEventData{
 			RepositoryName:   repoModel.RepositoryName,
 			OldGithubOrgName: oldGithubOrg.OrganizationName,
@@ -415,7 +428,7 @@ func (s *eventHandlerService) disableFailedTransferRepo(ctx context.Context, sen
 		EventType:   events.RepositoryDisabled,
 		ProjectSFID: repoModel.RepositoryProjectSfid,
 		CLAGroupID:  repoModel.RepositoryClaGroupID,
-		UserID:      *sender.Login,
+		UserID:      sender.GetLogin(),
 		EventData: &events.RepositoryDisabledEventData{
 			RepositoryName: repoModel.RepositoryName,
 		},
@@ -463,10 +476,10 @@ func (s *eventHandlerService) handleRepositoryArchivedAction(ctx context.Context
 	repoModel, err := s.gitV1Repository.GitHubGetRepositoryByGithubID(context.Background(), repositoryExternalID, true)
 	if err != nil {
 		if _, ok := err.(*utils.GitHubRepositoryNotFound); ok {
-			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", *repo.FullName)
+			log.WithFields(f).Warnf("event for non existing local repo : %s, nothing to do", repo.GetFullName())
 			return nil
 		}
-		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", *repo.FullName, repositoryExternalID, err)
+		return fmt.Errorf("fetching the repo : %s by external id : %s failed : %v", repo.GetFullName(), repositoryExternalID, err)
 	}
 
 	log.WithFields(f).Infof("archiving repository : %s", repoModel.RepositoryName)
@@ -503,10 +516,10 @@ func (s *eventHandlerService) ProcessInstallationRepositoriesEvent(event *github
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 	}
 
-	log.Debugf("ProcessInstallationRepositoriesEvent called for action : %s", *event.Action)
 	if event.Action == nil {
 		return fmt.Errorf("no action found in event payload")
 	}
+	log.Debugf("ProcessInstallationRepositoriesEvent called for action : %s", *event.Action)
 	switch *event.Action {
 	case "added":
 		if len(event.RepositoriesAdded) == 0 {
@@ -517,7 +530,7 @@ func (s *eventHandlerService) ProcessInstallationRepositoriesEvent(event *github
 		for _, r := range event.RepositoriesAdded {
 			if err := s.handleRepositoryAddedAction(ctx, event.Sender, r); err != nil {
 				// we just log it don't want to stop the whole process at this stage
-				log.WithFields(f).Warnf("adding the repository : %s failed : %v", *r.FullName, err)
+				log.WithFields(f).Warnf("adding the repository : %s failed : %v", r.GetFullName(), err)
 			}
 		}
 	case "removed":
@@ -527,7 +540,7 @@ func (s *eventHandlerService) ProcessInstallationRepositoriesEvent(event *github
 		}
 		for _, r := range event.RepositoriesRemoved {
 			if err := s.handleRepositoryRemovedAction(ctx, event.Sender, r); err != nil {
-				log.WithFields(f).Warnf("removing the repository : %s failed : %v", *r.FullName, err)
+				log.WithFields(f).Warnf("removing the repository : %s failed : %v", r.GetFullName(), err)
 			}
 		}
 	default:

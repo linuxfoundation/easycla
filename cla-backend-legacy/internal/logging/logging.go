@@ -62,7 +62,7 @@ func init() {
 		})
 	}
 
-	logger.SetLevel(logrus.DebugLevel)
+	logger.SetLevel(logrus.InfoLevel)
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOG_LEVEL"))) {
 	case "panic":
 		logger.SetLevel(logrus.PanicLevel)

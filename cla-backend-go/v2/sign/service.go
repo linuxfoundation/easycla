@@ -987,6 +987,9 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 			log.WithFields(f).WithError(err).Warnf("unable to lookup gitlab organization by ID: %s", organizationID)
 			return err
 		}
+		if gitlabOrg == nil {
+			return fmt.Errorf("gitlab organization not found: %s", organizationID)
+		}
 
 		repositoryIDInt, err := strconv.Atoi(repositoryID)
 		if err != nil {

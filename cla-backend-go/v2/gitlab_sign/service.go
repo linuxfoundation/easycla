@@ -56,6 +56,17 @@ func NewService(gitlabRepositoryService repositories.ServiceInterface, userServi
 	}
 }
 
+// ErrOrganizationNotFound is returned for an id that is not a known GitLab organization
+var ErrOrganizationNotFound = errors.New("gitlab organization not found")
+
+// originURLStatus is the HTTP status of a failed origin URL lookup
+func originURLStatus(err error) int {
+	if errors.Is(err, ErrOrganizationNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
+}
+
 // GetOriginURL Gets Origin URL for the newly created MR
 func (s service) GetOriginURL(ctx context.Context, organizationID, repositoryID, mergeRequestID string) (*string, error) {
 	f := logrus.Fields{
@@ -66,6 +77,9 @@ func (s service) GetOriginURL(ctx context.Context, organizationID, repositoryID,
 	if err != nil {
 		log.WithFields(f).Debugf("unable to get gitlab organiztion by ID: %s, error: %+v ", organizationID, err)
 		return nil, err
+	}
+	if organization == nil {
+		return nil, fmt.Errorf("%w: %s", ErrOrganizationNotFound, organizationID)
 	}
 
 	if organization.AuthInfo == "" {

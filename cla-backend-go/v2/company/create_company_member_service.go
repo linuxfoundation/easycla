@@ -147,6 +147,7 @@ func (s *service) createCompanyViaMemberService(ctx context.Context, f logrus.Fi
 		}
 	}
 	f["companySFID"], f["memberServiceAction"] = b2b.UID, action
+	log.WithFields(f).Info("member-service find-or-create answered")
 	if b2b.Name != "" && b2b.Name != companyName {
 		log.WithFields(f).Debugf("the Salesforce account name differs from the request - using %s", b2b.Name)
 		companyName = b2b.Name
