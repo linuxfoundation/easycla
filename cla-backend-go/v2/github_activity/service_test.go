@@ -194,4 +194,43 @@ func TestEventsWithMissingFieldsDoNotPanic(t *testing.T) {
 	assert.Error(t, s.ProcessInstallationRepositoriesEvent(&github.InstallationRepositoriesEvent{}))
 	action := "edited"
 	assert.NoError(t, s.ProcessRepositoryEvent(&github.RepositoryEvent{Action: &action, Repo: &github.Repository{}}))
+	for _, event := range []*github.InstallationRepositoriesEvent{
+		{Action: aws.String("added"), RepositoriesAdded: []*github.Repository{nil, {}}},
+		{Action: aws.String("removed"), RepositoriesRemoved: []*github.Repository{nil, {}}},
+	} {
+		assert.NoError(t, s.ProcessInstallationRepositoriesEvent(event), "an entry without its fields is logged and skipped")
+	}
+}
+
+// a transfer whose new organization cannot be read disables the repository and returns an error
+func TestTransferredRepositoryWithoutItsNewOrganizationIsDisabled(t *testing.T) {
+	const repositoryID, repositoryName, oldOrg, newOrg = "9a3f0c1e-58d2-4b7a-8f43-0d2a6c5e7b19", "old-org/moved-repo", "old-org", "new-org"
+	for _, tc := range []struct {
+		name      string
+		lookupErr error
+	}{{"the lookup fails", fmt.Errorf("table unavailable")}, {"the organization is not known", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			githubOrganizationRepo := githubOrgMock.NewMockRepositoryInterface(ctrl)
+			githubRepo := mock.NewMockRepositoryInterface(ctrl)
+			githubRepo.EXPECT().GitHubGetRepositoryByGithubID(gomock.Any(), "7", true).Return(&models.GithubRepository{
+				Enabled: true, RepositoryExternalID: 7, RepositoryID: repositoryID, RepositoryName: repositoryName, RepositoryOrganizationName: oldOrg,
+			}, nil)
+			githubOrganizationRepo.EXPECT().GetGitHubOrganization(gomock.Any(), oldOrg).Return(&models.GithubOrganization{OrganizationName: oldOrg}, nil)
+			githubOrganizationRepo.EXPECT().GetGitHubOrganization(gomock.Any(), newOrg).Return(nil, tc.lookupErr)
+			githubRepo.EXPECT().GitHubDisableRepository(gomock.Any(), repositoryID).Return(nil)
+			eventsService := eventsMock.NewMockService(ctrl)
+			eventsService.EXPECT().LogEventWithContext(gomock.Any(), gomock.Any()).Return()
+
+			err := newService(githubRepo, githubOrganizationRepo, eventsService, nil, nil, false).ProcessRepositoryEvent(&github.RepositoryEvent{
+				Action: aws.String("transferred"),
+				Repo:   &github.Repository{ID: aws.Int64(7), Name: aws.String("moved-repo"), HTMLURL: aws.String("new-org/moved-repo")},
+				Org:    &github.Organization{Login: aws.String(newOrg)},
+				Sender: &github.User{Login: aws.String("octocat")},
+			})
+
+			assert.ErrorContains(t, err, "fetching the new organization name : "+newOrg+" failed")
+		})
+	}
 }

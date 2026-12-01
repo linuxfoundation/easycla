@@ -108,6 +108,9 @@ func (s *eventHandlerService) ProcessRepositoryEvent(event *github.RepositoryEve
 }
 
 func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, sender *github.User, repo *github.Repository) error {
+	if repo == nil {
+		return fmt.Errorf("missing repository object in event payload")
+	}
 	f := logrus.Fields{
 		"functionName":   "v2.github_activity.service.handleRepositoryAddedAction",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
@@ -159,6 +162,9 @@ func (s *eventHandlerService) handleRepositoryAddedAction(ctx context.Context, s
 }
 
 func (s *eventHandlerService) handleRepositoryRemovedAction(ctx context.Context, sender *github.User, repo *github.Repository) error {
+	if repo == nil {
+		return fmt.Errorf("missing repository object in event payload")
+	}
 	f := logrus.Fields{
 		"functionName":   "v2.github_activity.service.handleRepositoryRemovedAction",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
@@ -353,8 +359,8 @@ func (s *eventHandlerService) handleRepositoryTransferredAction(ctx context.Cont
 	}
 
 	newGithubOrg, err := s.githubOrgRepo.GetGitHubOrganization(ctx, newOrganizationName)
-	if err != nil {
-		disabledErr := s.disableFailedTransferRepo(ctx, sender, f, repoModel, oldGithubOrg, newGithubOrg)
+	if err != nil || newGithubOrg == nil {
+		disabledErr := s.disableFailedTransferRepo(ctx, sender, f, repoModel, oldGithubOrg, &models.GithubOrganization{OrganizationName: newOrganizationName})
 		if disabledErr != nil {
 			return disabledErr
 		}
