@@ -6,6 +6,12 @@ package dynamo_events
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +21,7 @@ import (
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/github_organizations"
@@ -137,4 +144,86 @@ func TestProjectMappingsOfACLAGroupWithoutOneAreAnError(t *testing.T) {
 
 	_, err = s.projectMappings(context.Background(), "cla-group-down")
 	require.ErrorContains(t, err, "table unavailable")
+}
+
+func TestContainedTurnsAPanicOfATaskIntoItsError(t *testing.T) {
+	var eg errgroup.Group
+	eg.Go(contained(logrus.Fields{}, "task one", func() error { panic("task failed") }))
+	eg.Go(contained(logrus.Fields{}, "task two", func() error { return nil }))
+	require.ErrorContains(t, eg.Wait(), "panic in task one: task failed")
+
+	require.NoError(t, contained(logrus.Fields{}, "task", func() error { return nil })())
+	cause := errors.New("refused")
+	require.ErrorIs(t, contained(logrus.Fields{}, "task", func() error { return cause })(), cause)
+}
+
+func TestAssignCLAManagerReturnsAnErrorWhenAnAssignmentPanics(t *testing.T) {
+	previousLookup, previousCreator := claManagerRoleIDLookup, claManagerRoleScopeCreator
+	t.Cleanup(func() { claManagerRoleIDLookup, claManagerRoleScopeCreator = previousLookup, previousCreator })
+	claManagerRoleIDLookup = func() (string, error) { return "role-id", nil }
+	var mu sync.Mutex
+	var attempted []string
+	claManagerRoleScopeCreator = func(_ context.Context, _, _, projectSFID, _, _ string) error {
+		mu.Lock()
+		attempted = append(attempted, projectSFID)
+		mu.Unlock()
+		if projectSFID == "proj-a" {
+			panic("assignment failed")
+		}
+		return nil
+	}
+	projects := []*projects_cla_groups.ProjectClaGroup{{ProjectSFID: "proj-a"}, {ProjectSFID: "proj-b"}}
+
+	err := service{}.assignCLAManager(context.Background(), "jane@example.invalid", "jane", "company-sfid", projects)
+
+	require.ErrorContains(t, err, "panic in assign CLA manager role: assignment failed")
+	assert.ElementsMatch(t, []string{"proj-a", "proj-b"}, attempted, "the other project is still attempted")
+}
+
+// recovers reports whether the function of a go statement defers recoverEventHandler itself
+func recovers(stmt *ast.GoStmt) bool {
+	fn, ok := stmt.Call.Fun.(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+	for _, s := range fn.Body.List {
+		if d, isDefer := s.(*ast.DeferStmt); isDefer && types.ExprString(d.Call.Fun) == "recoverEventHandler" {
+			return true
+		}
+	}
+	return false
+}
+
+// lfx-self-serve-ops#1659: a goroutine that a stream handler starts must not take the process down with a panic
+func TestEveryGoroutineOfTheStreamHandlersIsContained(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	goroutines, tasks := 0, 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.GoStmt:
+				goroutines++
+				assert.Truef(t, recovers(node), "%s starts a goroutine without a deferred recover", fset.Position(node.Pos()))
+			case *ast.CallExpr:
+				method, ok := node.Fun.(*ast.SelectorExpr)
+				if !ok || method.Sel.Name != "Go" || len(node.Args) != 1 {
+					return true
+				}
+				tasks++
+				task, isCall := node.Args[0].(*ast.CallExpr)
+				assert.Truef(t, isCall && types.ExprString(task.Fun) == "contained", "%s starts a task without a recover", fset.Position(node.Pos()))
+			}
+			return true
+		})
+	}
+	assert.GreaterOrEqual(t, goroutines, 4, "the goroutines of the package were read")
+	assert.GreaterOrEqual(t, tasks, 5, "the tasks of the package were read")
 }

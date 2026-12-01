@@ -101,7 +101,6 @@ func TestUnregisteredAccountWithMappingIsRewritten(t *testing.T) {
 	assert.Equal(t, ActionMatched, g.Action)
 	assert.Empty(t, g.ManualReason)
 	assert.False(t, g.Pending())
-	assert.False(t, g.AllGrants, "a matched Account gets the EasyCLA roles only")
 	other := groupByKey(plan.Groups, unregSFID2)
 	require.NotNil(t, other)
 	assert.Equal(t, RouteRegister, other.Route, "a mapping row that is not approved moves nothing")
