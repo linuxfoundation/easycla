@@ -77,6 +77,16 @@ func CCLADocusignMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// setAuthUser applies the gateway's user name and e-mail headers to the principal without logging them
+func setAuthUser(user *auth.User, xUserName, xEmail *string) {
+	if xUserName != nil {
+		user.UserName = *xUserName
+	}
+	if xEmail != nil {
+		user.Email = *xEmail
+	}
+}
+
 // Configure API call
 //
 //nolint:gocyclo
@@ -86,7 +96,7 @@ func Configure(api *operations.EasyclaAPI, service Service, userService users.Se
 		func(params sign.ClearCachesParams, user *auth.User) middleware.Responder {
 			reqID := utils.GetRequestID(params.XREQUESTID)
 			ctx := utils.ContextWithRequestAndUser(params.HTTPRequest.Context(), reqID, user) // nolint
-			utils.SetAuthUserProperties(user, params.XUSERNAME, params.XEMAIL)
+			setAuthUser(user, params.XUSERNAME, params.XEMAIL)
 			f := logrus.Fields{
 				"functionName":   "v2.sign.handlers.ClearCachesHandler",
 				utils.XREQUESTID: reqID,
@@ -109,7 +119,7 @@ func Configure(api *operations.EasyclaAPI, service Service, userService users.Se
 		func(params sign.RequestCorporateSignatureParams, user *auth.User) middleware.Responder {
 			reqID := utils.GetRequestID(params.XREQUESTID)
 			ctx := utils.ContextWithRequestAndUser(params.HTTPRequest.Context(), reqID, user) // nolint
-			utils.SetAuthUserProperties(user, params.XUSERNAME, params.XEMAIL)
+			setAuthUser(user, params.XUSERNAME, params.XEMAIL)
 			f := logrus.Fields{
 				"functionName":   "v2.sign.handlers.SignRequestCorporateSignatureHandler",
 				utils.XREQUESTID: ctx.Value(utils.XREQUESTID),

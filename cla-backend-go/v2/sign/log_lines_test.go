@@ -174,6 +174,7 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 				return true
 			}
 			assert.NotEqualf(t, "SearchUsersByEmail", method.Sel.Name, "%s: the errors of this lookup carry the address", fset.Position(call.Pos()))
+			assert.NotEqualf(t, "SetAuthUserProperties", method.Sel.Name, "%s: this helper logs the caller's name and e-mail address", fset.Position(call.Pos()))
 			if len(call.Args) < 2 || !map[string]bool{"Debugf": true, "Infof": true, "Warnf": true, "Errorf": true}[method.Sel.Name] {
 				return true
 			}
