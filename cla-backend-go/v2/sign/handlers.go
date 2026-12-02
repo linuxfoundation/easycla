@@ -91,7 +91,6 @@ func Configure(api *operations.EasyclaAPI, service Service, userService users.Se
 				"functionName":   "v2.sign.handlers.ClearCachesHandler",
 				utils.XREQUESTID: reqID,
 				"authUserName":   utils.StringValue(params.XUSERNAME),
-				"authUserEmail":  utils.StringValue(params.XEMAIL),
 			}
 			log.WithFields(f).Info("clearing caches")
 			resp, err := service.ClearCaches(ctx)
@@ -117,7 +116,6 @@ func Configure(api *operations.EasyclaAPI, service Service, userService users.Se
 				"CompanyID":      params.Input.CompanySfid,
 				"ProjectSFID":    params.Input.ProjectSfid,
 				"authUserName":   utils.StringValue(params.XUSERNAME),
-				"authUserEmail":  utils.StringValue(params.XEMAIL),
 			}
 
 			if !utils.IsUserAuthorizedForProjectOrganizationTree(ctx, user, utils.StringValue(params.Input.ProjectSfid), utils.StringValue(params.Input.CompanySfid), utils.DISALLOW_ADMIN_SCOPE) {

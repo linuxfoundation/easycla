@@ -398,6 +398,48 @@ func (s *service) getEnvelopeRecipients(ctx context.Context, envelopeID string) 
 	return response.Signers, nil
 }
 
+// getEnvelopeSigners asks DocuSign for the signers of an envelope with their status, signing time and tab values
+func (s *service) getEnvelopeSigners(ctx context.Context, envelopeID string) ([]envelopeSigner, error) {
+	f := logrus.Fields{
+		"functionName": "v2.getEnvelopeSigners",
+		"envelopeID":   envelopeID,
+	}
+
+	accessToken, err := s.getAccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := fmt.Sprintf("%s/accounts/%s/envelopes/%s/recipients?include_tabs=true", utils.GetProperty("DOCUSIGN_ROOT_URL"), utils.GetProperty("DOCUSIGN_ACCOUNT_ID"), envelopeID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
+	req.Header.Add("Accept", "application/json")
+
+	client := &http.Client{Timeout: envelopeSignersTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.WithFields(f).WithError(closeErr).Warnf("problem closing the response body")
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unable to get the signers of envelope %s - status code: %d", envelopeID, resp.StatusCode)
+	}
+
+	var response envelopeSignersResponse
+	if err = json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		return nil, err
+	}
+	return response.Signers, nil
+}
+
 // Function to create a DocuSign envelope
 func (s *service) PrepareSignRequest(ctx context.Context, signRequest *DocuSignEnvelopeRequest) (*DocusignEnvelopeResponse, error) {
 	f := logrus.Fields{

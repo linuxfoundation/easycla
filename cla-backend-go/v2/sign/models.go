@@ -398,6 +398,34 @@ type DocusignRecipientResponse struct {
 	Signers []Signer `json:"signers"`
 }
 
+// envelopeSigner is a signer of an envelope as DocuSign reports it, with the values of its text tabs
+type envelopeSigner struct {
+	ClientUserID   string `json:"clientUserId"`
+	Status         string `json:"status"`
+	SignedDateTime string `json:"signedDateTime"`
+	Tabs           struct {
+		TextTabs []struct {
+			TabLabel string `json:"tabLabel"`
+			Value    string `json:"value"`
+		} `json:"textTabs"`
+	} `json:"tabs"`
+}
+
+type envelopeSignersResponse struct {
+	Signers []envelopeSigner `json:"signers"`
+}
+
+// fullName is the name the signer typed into the document
+func (signer envelopeSigner) fullName() string {
+	var fullName string
+	for _, tab := range signer.Tabs.TextTabs {
+		if (tab.TabLabel == "full_name" || tab.TabLabel == "signatory_name") && tab.Value != "" {
+			fullName = tab.Value
+		}
+	}
+	return fullName
+}
+
 type DocusignRecipientView struct {
 	Email               string `json:"email"`
 	Username            string `json:"userName"`
