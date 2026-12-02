@@ -169,7 +169,7 @@ func TestCorporateCallbackAppliesTheEnvelopeRule(t *testing.T) {
 		docuSignReports(t, docuSignCompleted, nil)
 		signatureService := mock_signatures.NewMockSignatureService(ctrl)
 		signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(signature, nil)
-		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row("e1"), nil)
+		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row("e1"), nil).Times(2)
 		stop := errors.New("stop at the user lookup")
 		err := newService(t, signatureService, &callbackUsers{err: stop}).SignedCorporateCallback(context.Background(), byClientUser, "c1", "group-a")
 		assert.True(t, errors.Is(err, stop), "the guard let the callback through to the first lookup after it")

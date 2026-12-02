@@ -1543,6 +1543,9 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 	if confirmErr != nil || signer == nil {
 		return confirmErr
 	}
+	if ignored, guardErr := s.corporateCompletionIgnored(ctx, f, signature.SignatureID, projectID, companyID, envelopeID); guardErr != nil || ignored {
+		return guardErr
+	}
 	var user *v1Models.User
 	if signature.SignatureReferenceType == utils.SignatureReferenceTypeUser {
 		log.WithFields(f).Debugf("looking up user by ID: %s", signature.SignatureReferenceID)
@@ -3321,7 +3324,7 @@ func removeSignatoryRole(ctx context.Context, userEmail string, companySFID stri
 	usc := userService.GetClient()
 	// search user
 	log.WithFields(f).Debug("searching user by email")
-	user, err := usc.SearchUsersByEmail(userEmail)
+	user, err := usc.SearchUsersByEmailContext(ctx, userEmail)
 	if err != nil {
 		log.WithFields(f).Debug("Failed to get user")
 		return err

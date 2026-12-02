@@ -94,7 +94,7 @@ func corporateCallbackService(t *testing.T, signatureService signatures.Signatur
 func corporateSignature(ctrl *gomock.Controller, row *signatures.ItemSignature) *mock_signatures.MockSignatureService {
 	signatureService := mock_signatures.NewMockSignatureService(ctrl)
 	signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a", SignatureReferenceType: "company", SignatureReferenceID: "c1"}, nil)
-	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row, nil)
+	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row, nil).MinTimes(1)
 	return signatureService
 }
 
@@ -181,7 +181,7 @@ func TestAConfirmedCompletionIsRecordedFromDocuSignsAnswer(t *testing.T) {
 		docuSignReports(t, `{"signers":[{"status":"completed","signedDateTime":"`+docuSignSignedAt+`"}]}`, nil)
 		signatureService := mock_signatures.NewMockSignatureService(ctrl)
 		signatureService.EXPECT().GetCorporateSignature(gomock.Any(), "group-a", "c1", gomock.Any(), gomock.Any()).Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a", SignatureReferenceType: "user", SignatureReferenceID: "u1"}, nil)
-		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureProjectID: "group-a", SignatureReferenceType: "user", SignatureReferenceID: "u1", SignatureUserCompanyID: "c1", SignatureEnvelopeID: "e1"}, nil)
+		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureProjectID: "group-a", SignatureReferenceType: "user", SignatureReferenceID: "u1", SignatureUserCompanyID: "c1", SignatureEnvelopeID: "e1"}, nil).Times(2)
 		userLookup := errors.New("stop at the user lookup")
 		err := corporateCallbackService(t, signatureService, &callbackUsers{err: userLookup}).SignedCorporateCallback(context.Background(), byCompany, "c1", "group-a")
 		assert.True(t, errors.Is(err, userLookup), "%v", err)
@@ -268,6 +268,22 @@ func TestACompletionIsNotRecordedWhenTheRowHasANewEnvelope(t *testing.T) {
 			assert.NoError(t, call(&service{signatureService: signatureService}, payload))
 		})
 	}
+	t.Run("corporate", func(t *testing.T) {
+		corporatePayload := []byte(strings.Replace(string(payload), "<EnvelopeID>e1</EnvelopeID>", "<EnvelopeID>e1</EnvelopeID><Status>Completed</Status>", 1))
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		lookups := docuSignReports(t, docuSignCompleted, nil)
+		replaced := corporateRow()
+		replaced.SignatureEnvelopeID = "e2"
+		signatureService := mock_signatures.NewMockSignatureService(ctrl)
+		signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a", SignatureReferenceType: "company", SignatureReferenceID: "c1"}, nil)
+		gomock.InOrder(
+			signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(corporateRow(), nil),
+			signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(replaced, nil),
+		)
+		assert.NoError(t, corporateCallbackService(t, signatureService, nil).SignedCorporateCallback(context.Background(), corporatePayload, "c1", "group-a"))
+		assert.Equal(t, 1, *lookups)
+	})
 }
 
 func TestCallbackRoutesRefuseRowsOfTheOtherKind(t *testing.T) {

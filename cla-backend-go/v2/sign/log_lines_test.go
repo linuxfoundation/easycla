@@ -166,11 +166,15 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 		require.NoError(t, err)
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
+			if !ok {
 				return true
 			}
 			method, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !map[string]bool{"Debugf": true, "Infof": true, "Warnf": true, "Errorf": true}[method.Sel.Name] {
+			if !ok {
+				return true
+			}
+			assert.NotEqualf(t, "SearchUsersByEmail", method.Sel.Name, "%s: the errors of this lookup carry the address", fset.Position(call.Pos()))
+			if len(call.Args) < 2 || !map[string]bool{"Debugf": true, "Infof": true, "Warnf": true, "Errorf": true}[method.Sel.Name] {
 				return true
 			}
 			if receiver, isIdent := method.X.(*ast.Ident); isIdent && receiver.Name == "fmt" {
