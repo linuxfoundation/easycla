@@ -925,20 +925,29 @@ func (s *service) confirmedIndividualCompletion(ctx context.Context, f logrus.Fi
 	if err != nil || signer == nil {
 		return nil, err
 	}
-	if err = s.recordIndividualCompletion(ctx, signature, payload, signer, currentTime); err != nil {
+	row, err := s.signatureRow(ctx, f, signature.SignatureID)
+	if err != nil {
+		return nil, err
+	}
+	if reason := ignoredCompletion(row.SignatureID, row.SignatureEnvelopeID, envelopeID); reason != "" {
+		log.WithFields(f).Warn(reason)
+		return nil, nil
+	}
+	if err = s.recordIndividualCompletion(ctx, row, envelopeID, payload, signer, currentTime); err != nil {
 		log.WithFields(f).WithError(err).Warnf("unable to update signature record with envelope ID: %s", envelopeID)
 		return nil, err
 	}
 	return signer, nil
 }
 
-// recordIndividualCompletion marks the row signed with the values DocuSign confirmed; a signed row is not rewritten,
-// and the steps after it still run so that a redelivered callback can finish a failed one
-func (s *service) recordIndividualCompletion(ctx context.Context, signature *v1Models.Signature, payload []byte, signer *envelopeSigner, currentTime string) error {
-	if signature.SignatureSigned {
+// recordIndividualCompletion marks the row signed with the values DocuSign confirmed. A signed row is rewritten only for
+// the completion of another envelope than the one it records; the steps after it still run so that a redelivered
+// callback can finish a failed one
+func (s *service) recordIndividualCompletion(ctx context.Context, row *signatures.ItemSignature, envelopeID string, payload []byte, signer *envelopeSigner, currentTime string) error {
+	if recorded := recordedEnvelope(row.UserDocusignRawXML); row.SignatureSigned && (recorded == "" || recorded == envelopeID) {
 		return nil
 	}
-	return s.signatureService.UpdateSignature(ctx, signature.SignatureID, map[string]interface{}{
+	return s.signatureService.UpdateSignature(ctx, row.SignatureID, map[string]interface{}{
 		"signature_signed":          true,
 		"signature_embargo_acked":   true,
 		"date_modified":             currentTime,
@@ -947,6 +956,15 @@ func (s *service) recordIndividualCompletion(ctx context.Context, signature *v1M
 		"user_docusign_name":        signer.fullName(),
 		"user_docusign_date_signed": signer.SignedDateTime,
 	})
+}
+
+// recordedEnvelope returns the envelope id of the stored completion callback, empty when there is none
+func recordedEnvelope(rawXML string) string {
+	var info DocuSignEnvelopeInformation
+	if err := xml.Unmarshal([]byte(rawXML), &info); err != nil {
+		return ""
+	}
+	return info.EnvelopeStatus.EnvelopeID
 }
 
 // refreshChangeRequest posts the PR status/comment; a repository that is not bound to the CLA group only logs
@@ -2424,8 +2442,6 @@ func (s *service) populateSignURL(ctx context.Context,
 			}
 		}
 
-		log.WithFields(f).Debugf("userIdentifier: %s", userIdentifier)
-
 		emailBody = fmt.Sprintf("CLA Sign Request for %s", userIdentifier)
 
 		signer = DocuSignRecipient{
@@ -3356,7 +3372,7 @@ func prepareUserForSigning(ctx context.Context, userEmail string, companySFID, p
 	usc := userService.GetClient()
 	// search user
 	log.WithFields(f).Debug("searching user by email")
-	user, err := usc.SearchUsersByEmail(userEmail)
+	user, err := usc.SearchUsersByEmailContext(ctx, userEmail)
 	if err != nil {
 		log.WithFields(f).WithError(err).Debug("the user does not have an LF login")
 		return false, nil

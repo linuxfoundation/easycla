@@ -45,7 +45,7 @@ func (s *service) getAccessToken(ctx context.Context) (string, error) {
 	}
 
 	url := fmt.Sprintf("https://%s/oauth/token", utils.GetProperty("DOCUSIGN_AUTH_SERVER"))
-	req, err := http.NewRequest("POST", url, strings.NewReader(string(tokenRequestBodyJSON)))
+	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(tokenRequestBodyJSON)))
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("problem creating the HTTP request")
 		return "", err
@@ -411,6 +411,9 @@ func (s *service) getEnvelopeSigners(ctx context.Context, envelopeID string) ([]
 		"functionName": "v2.getEnvelopeSigners",
 		"envelopeID":   envelopeID,
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, envelopeSignersTimeout)
+	defer cancel()
 
 	accessToken, err := s.getAccessToken(ctx)
 	if err != nil {

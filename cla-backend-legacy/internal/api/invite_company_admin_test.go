@@ -72,4 +72,11 @@ func TestCallerOwnsUserItemAndContributorOfRecord(t *testing.T) {
 	if name, email := contributorOfRecord(&auth.AuthUser{Username: "token-user", Email: "token@corp.example"}, map[string]types.AttributeValue{}); name != "token-user" || email != "token@corp.example" {
 		t.Errorf("token values expected for an empty record, got %q %q", name, email)
 	}
+	several := map[string]types.AttributeValue{"user_emails": &types.AttributeValueMemberSS{Value: []string{"zeta@corp.example", "noreply@users.example", "alpha@corp.example"}}}
+	if _, email := contributorOfRecord(&auth.AuthUser{Email: "Zeta@corp.example"}, several); email != "Zeta@corp.example" {
+		t.Errorf("the address the caller signed in with must win among several stored ones, got %q", email)
+	}
+	if _, email := contributorOfRecord(&auth.AuthUser{Email: "other@corp.example"}, several); email != "alpha@corp.example" {
+		t.Errorf("a stored address in a fixed order expected, got %q", email)
+	}
 }

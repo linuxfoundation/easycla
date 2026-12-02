@@ -349,7 +349,7 @@ func validateURL(value string) (string, error) {
 	return value, nil
 }
 
-var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]*[a-zA-Z0-9])$`)
 
 // validateGerritURL accepts an https URL with a host name only: no IP literal, credentials or fragment (lfx-self-serve-ops#1585)
 func validateGerritURL(value string) (string, error) {
@@ -2252,9 +2252,19 @@ func contributorOfRecord(authUser *auth.AuthUser, user map[string]types.Attribut
 			name = v
 		}
 	}
-	for _, own := range append(getAttrStringSlice(user, "user_emails"), getAttrString(user, "lf_email")) {
+	if lfEmail := strings.TrimSpace(getAttrString(user, "lf_email")); lfEmail != "" {
+		return name, lfEmail
+	}
+	emails := getAttrStringSlice(user, "user_emails")
+	sort.Strings(emails)
+	for _, own := range emails {
+		if strings.EqualFold(strings.TrimSpace(own), strings.TrimSpace(email)) {
+			return name, email
+		}
+	}
+	for _, own := range emails {
 		if v := strings.TrimSpace(own); v != "" {
-			email = v
+			return name, v
 		}
 	}
 	return name, email

@@ -48,7 +48,7 @@ func TestService_AddGerrit(t *testing.T) {
 
 // lfx-self-serve-ops#1585: a Gerrit instance is stored only with an https URL on a host name
 func TestService_AddGerritRefusesOtherURLs(t *testing.T) {
-	for _, accepted := range []string{"https://gerrit.onap.org", "https://gerrit.o-ran-sc.org/r/", "https://Gerrit.Example.org:8443/infra?x=1"} {
+	for _, accepted := range []string{"https://gerrit.onap.org", "https://gerrit.o-ran-sc.org/r/", "https://Gerrit.Example.org:8443/infra?x=1", "https://gerrit.example.xn--p1ai"} {
 		assert.Truef(t, validGerritURL(accepted), "%s", accepted)
 	}
 	gerritName := "Gerrit"

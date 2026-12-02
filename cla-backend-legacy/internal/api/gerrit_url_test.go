@@ -27,7 +27,7 @@ var refusedGerritURLs = []string{
 
 // lfx-self-serve-ops#1585: a Gerrit instance is stored only with an https URL on a host name
 func TestValidateGerritURL(t *testing.T) {
-	for _, accepted := range []string{"https://gerrit.example.org", "https://gerrit.o-ran-sc.org/r/", "https://Gerrit.Example.org:8443/infra?x=1"} {
+	for _, accepted := range []string{"https://gerrit.example.org", "https://gerrit.o-ran-sc.org/r/", "https://Gerrit.Example.org:8443/infra?x=1", "https://gerrit.example.xn--p1ai"} {
 		got, err := validateGerritURL(accepted)
 		if err != nil || got != accepted {
 			t.Errorf("%q must be accepted unchanged, got %q %v", accepted, got, err)

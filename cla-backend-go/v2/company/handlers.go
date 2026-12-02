@@ -664,8 +664,9 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 		func(params company.ContributorAssociationParams, authUser *auth.User) middleware.Responder {
 			reqID := utils.GetRequestID(params.XREQUESTID)
 			ctx := context.WithValue(context.Background(), utils.XREQUESTID, reqID) // nolint
-			if authUser != nil {
-				utils.SetAuthUserProperties(authUser, params.XUSERNAME, params.XEMAIL)
+			callerEmail := utils.StringValue(params.XEMAIL)
+			if callerEmail == "" && authUser != nil {
+				callerEmail = authUser.Email
 			}
 			f := logrus.Fields{
 				"functionName":   "v2.company.handlers.CompanyContributorAssociationHandler",
@@ -673,7 +674,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				"companySFID":    params.CompanySFID,
 			}
 			// the role goes to the signed-in user only, never to another user's e-mail (lfx-self-serve-ops#1580)
-			if authUser == nil || authUser.Email == "" || !strings.EqualFold(authUser.Email, params.Body.UserEmail.String()) {
+			if authUser == nil || callerEmail == "" || !strings.EqualFold(callerEmail, params.Body.UserEmail.String()) {
 				msg := "a contributor can only be associated by the signed-in user, with the user's own e-mail"
 				log.WithFields(f).Warn(msg)
 				return company.NewContributorAssociationForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, msg))

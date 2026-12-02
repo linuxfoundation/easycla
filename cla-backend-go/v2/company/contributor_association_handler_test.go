@@ -40,6 +40,7 @@ func TestContributorAssociationHandlerBindsTheCaller(t *testing.T) {
 		return &auth.User{UserName: "jane", Email: "jane@example.invalid", ACL: auth.ACL{Allowed: true}}
 	}
 	gatewayEmail := "jane.work@example.invalid"
+	t.Setenv("USER_AUTH_TRACING", "true")
 	logger := log.GetLogger()
 	oldLevel := logger.GetLevel()
 	oldHooks := logger.ReplaceHooks(make(logrus.LevelHooks))

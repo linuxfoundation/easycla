@@ -79,7 +79,7 @@ var individualRoutes = map[string]func(svc *service, payload []byte) error{
 func individualSignature(ctrl *gomock.Controller, signed bool, row *signatures.ItemSignature) *mock_signatures.MockSignatureService {
 	signatureService := mock_signatures.NewMockSignatureService(ctrl)
 	signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a", SignatureReferenceID: "u1", SignatureSigned: signed}, nil)
-	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row, nil)
+	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row, nil).MinTimes(1)
 	return signatureService
 }
 
@@ -217,17 +217,57 @@ func TestOnlyALookupThatCanSucceedIsTriedAgain(t *testing.T) {
 
 func TestARepeatedCompletionDoesNotRewriteASignedRow(t *testing.T) {
 	payload := envelopeXML(forgedRecipient, envelopeDocumentStatuses)
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	docuSignReports(t, docuSignCompleted, nil)
-	// no UpdateSignature is expected; the steps after it still run, and the first of them fails on the installation id
-	signatureService := individualSignature(ctrl, true, &signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1", SignatureSigned: true})
-	err := individualRoutes["github"](&service{signatureService: signatureService, userService: &callbackUsers{err: errors.New("no user")}}, payload)
+	recorded := func(envelope string) string {
+		return strings.Replace(string(payload), "<EnvelopeID>e1</EnvelopeID>", "<EnvelopeID>"+envelope+"</EnvelopeID>", 1)
+	}
 	var notANumber *strconv.NumError
-	assert.True(t, errors.As(err, &notANumber), "%v", err)
+	// the steps after the update still run in every case; the first of them fails on the installation id
+	for name, tc := range map[string]struct {
+		row     *signatures.ItemSignature
+		rewrite bool
+	}{
+		"the row records this envelope":             {&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1", SignatureSigned: true, UserDocusignRawXML: recorded("e1")}, false},
+		"a signed row without a stored callback":    {&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1", SignatureSigned: true}, false},
+		"the row records an earlier envelope":       {&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1", SignatureSigned: true, UserDocusignRawXML: recorded("e0")}, true},
+		"an unsigned row with an earlier callback":  {&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1", UserDocusignRawXML: recorded("e1")}, true},
+		"an unsigned row without a stored callback": {&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			docuSignReports(t, docuSignCompleted, nil)
+			signatureService := individualSignature(ctrl, tc.row.SignatureSigned, tc.row)
+			if tc.rewrite {
+				signatureService.EXPECT().UpdateSignature(gomock.Any(), "s1", gomock.Any()).DoAndReturn(func(_ context.Context, _ string, updates map[string]interface{}) error {
+					assert.Equal(t, docuSignSignedAt, updates["user_docusign_date_signed"])
+					return nil
+				})
+			}
+			err := individualRoutes["github"](&service{signatureService: signatureService, userService: &callbackUsers{err: errors.New("no user")}}, payload)
+			assert.True(t, errors.As(err, &notANumber), "%v", err)
+		})
+	}
+	assert.Equal(t, "e1", recordedEnvelope(recorded("e1")))
+	assert.Empty(t, recordedEnvelope("not xml"))
+}
 
-	svc := &service{signatureService: mock_signatures.NewMockSignatureService(ctrl)}
-	assert.NoError(t, svc.recordIndividualCompletion(context.Background(), &v1Models.Signature{SignatureID: "s1", SignatureSigned: true}, payload, &envelopeSigner{}, "now"))
+// a signing request can put a new envelope on the row while DocuSign is asked about the old one
+func TestACompletionIsNotRecordedWhenTheRowHasANewEnvelope(t *testing.T) {
+	payload := envelopeXML(recipientStatuses(DocusignCompleted), envelopeDocumentStatuses)
+	for route, call := range individualRoutes {
+		t.Run(route, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			docuSignReports(t, docuSignCompleted, nil)
+			signatureService := mock_signatures.NewMockSignatureService(ctrl)
+			signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a"}, nil)
+			gomock.InOrder(
+				signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, nil),
+				signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e2"}, nil),
+			)
+			assert.NoError(t, call(&service{signatureService: signatureService}, payload))
+		})
+	}
 }
 
 func TestCallbackRoutesRefuseRowsOfTheOtherKind(t *testing.T) {
@@ -278,7 +318,11 @@ func TestGetEnvelopeSignersAsksDocuSignForTheSignersWithTheirTabs(t *testing.T) 
 	svc := &service{docsignPrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))}
 	status := http.StatusOK
 	var asked *http.Request
+	tokenRequestHasDeadline := false
 	rowlessSwitch.set(directCLATransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == rowlessDocuSignHost && r.URL.Path == oauthEndpoint {
+			_, tokenRequestHasDeadline = r.Context().Deadline()
+		}
 		if r.URL.Host == rowlessDocuSignHost && r.URL.Path == rowlessEnvelopes+"/e1/recipients" {
 			asked = r
 			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(docuSignCompleted)), Request: r}, nil
@@ -292,6 +336,9 @@ func TestGetEnvelopeSignersAsksDocuSignForTheSignersWithTheirTabs(t *testing.T) 
 	assert.Equal(t, http.MethodGet, asked.Method)
 	assert.Equal(t, "true", asked.URL.Query().Get("include_tabs"))
 	assert.Equal(t, "Bearer unit-test-docusign-token", asked.Header.Get("Authorization"))
+	assert.True(t, tokenRequestHasDeadline, "the token request runs under the lookup's deadline")
+	_, lookupHasDeadline := asked.Context().Deadline()
+	assert.True(t, lookupHasDeadline)
 	require.Len(t, signers, 1)
 	assert.Equal(t, "s1", signers[0].ClientUserID)
 	assert.Equal(t, "completed", signers[0].Status)

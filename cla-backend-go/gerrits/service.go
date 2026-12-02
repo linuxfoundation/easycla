@@ -27,7 +27,7 @@ import (
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 )
 
-var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]*[a-zA-Z0-9])$`)
 
 // validGerritURL accepts an https URL with a host name only: no IP literal, credentials or fragment (lfx-self-serve-ops#1585)
 func validGerritURL(value string) bool {
