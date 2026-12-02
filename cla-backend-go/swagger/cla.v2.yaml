@@ -3151,7 +3151,12 @@ paths:
               projectName:
                 $ref: './common/properties/cla-group-name.yaml'
               companyName:
-                $ref: './common/properties/company-name.yaml'
+                type: string
+                description: Name of the company
+                example: "Linux Foundation"
+                pattern: '^[^<>]*$'
+                minLength: 2
+                maxLength: 100
       responses:
         '200':
           description: 'Success'
@@ -3430,11 +3435,13 @@ paths:
   /company/{companySFID}/contributorAssociation:
     post:
       summary: Associates a contributor with a company
-      description: Associates a contributor with a company
-      security: [ ]
+      description: Associates the signed-in contributor with a company
       operationId: contributorAssociation
       parameters:
         - $ref: "#/parameters/x-request-id"
+        - $ref: "#/parameters/x-acl"
+        - $ref: "#/parameters/x-username"
+        - $ref: "#/parameters/x-email"
         - $ref: "#/parameters/path-companySFID"
         - name: body
           in: body
@@ -3458,6 +3465,10 @@ paths:
             $ref: '#/definitions/contributor'
         '400':
           $ref: '#/responses/invalid-request'
+        '401':
+          $ref: '#/responses/unauthorized'
+        '403':
+          $ref: '#/responses/forbidden'
         '409':
           $ref: '#/responses/conflict'
       tags:
