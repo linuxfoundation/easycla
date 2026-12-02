@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 
 	// "github.com/LF-Engineering/lfx-kit/auth"
@@ -25,6 +26,14 @@ import (
 
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 )
+
+var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]*[a-zA-Z0-9])$`)
+
+// validGerritURL accepts an https URL with a host name only: no IP literal, credentials or fragment (lfx-self-serve-ops#1585)
+func validGerritURL(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && parsed.Scheme == "https" && gerritHostName.MatchString(parsed.Hostname()) && parsed.User == nil && !strings.Contains(value, "#")
+}
 
 // Service handles gerrit Repository service
 type Service interface {
@@ -75,6 +84,9 @@ func (s service) AddGerrit(ctx context.Context, claGroupID string, projectSFID s
 
 	if params.GerritURL == nil {
 		return nil, errors.New("gerrit_url required")
+	}
+	if !validGerritURL(*params.GerritURL) {
+		return nil, errors.New("gerrit_url must be an https URL with a host name")
 	}
 
 	input := &models.Gerrit{

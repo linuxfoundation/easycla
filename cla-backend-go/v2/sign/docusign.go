@@ -45,7 +45,7 @@ func (s *service) getAccessToken(ctx context.Context) (string, error) {
 	}
 
 	url := fmt.Sprintf("https://%s/oauth/token", utils.GetProperty("DOCUSIGN_AUTH_SERVER"))
-	req, err := http.NewRequest("POST", url, strings.NewReader(string(tokenRequestBodyJSON)))
+	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(tokenRequestBodyJSON)))
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("problem creating the HTTP request")
 		return "", err
@@ -395,6 +395,58 @@ func (s *service) getEnvelopeRecipients(ctx context.Context, envelopeID string) 
 
 	log.WithFields(f).Debugf("got %d recipients", len(response.Signers))
 
+	return response.Signers, nil
+}
+
+// envelopeSignersStatus is DocuSign's answer to the signers lookup when it is not 200
+type envelopeSignersStatus int
+
+func (status envelopeSignersStatus) Error() string {
+	return fmt.Sprintf("unable to get the signers of the envelope - status code: %d", int(status))
+}
+
+// getEnvelopeSigners asks DocuSign for the signers of an envelope with their status, signing time and tab values
+func (s *service) getEnvelopeSigners(ctx context.Context, envelopeID string) ([]envelopeSigner, error) {
+	f := logrus.Fields{
+		"functionName": "v2.getEnvelopeSigners",
+		"envelopeID":   envelopeID,
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, envelopeSignersTimeout)
+	defer cancel()
+
+	accessToken, err := s.getAccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := fmt.Sprintf("%s/accounts/%s/envelopes/%s/recipients?include_tabs=true", utils.GetProperty("DOCUSIGN_ROOT_URL"), utils.GetProperty("DOCUSIGN_ACCOUNT_ID"), envelopeID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Authorization", fmt.Sprintf("Bearer %s", accessToken))
+	req.Header.Add("Accept", "application/json")
+
+	client := &http.Client{Timeout: envelopeSignersTimeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.WithFields(f).WithError(closeErr).Warnf("problem closing the response body")
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, envelopeSignersStatus(resp.StatusCode)
+	}
+
+	var response envelopeSignersResponse
+	if err = json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		return nil, err
+	}
 	return response.Signers, nil
 }
 

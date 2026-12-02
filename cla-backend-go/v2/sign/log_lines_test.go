@@ -41,6 +41,35 @@ var wholeValueLines = map[string]bool{
 
 var errorValue = regexp.MustCompile(`(?i)err(\.Error\(\))?$`)
 
+// personalValue matches an expression that holds a person's name or e-mail address; sendAsEmail is a flag
+var personalValue = regexp.MustCompile(`(?i)(^|\.)(\w*e-?mail|fullname|firstname|lastname|useridentifier|\w*signatoryname|authorityname|\w*signaturename|\w*managername|username)(\.String\(\))?\)?$`)
+
+func personal(value string) bool {
+	return personalValue.MatchString(value) && !strings.HasSuffix(strings.ToLower(value), "sendasemail")
+}
+
+// personalIn also looks at the arguments of calls nested in the expression; a called function's own name is not a value
+func personalIn(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			found = found || personal(types.ExprString(node))
+			for _, argument := range node.Args {
+				found = found || personalIn(argument)
+			}
+			return false
+		case *ast.SelectorExpr:
+			found = found || personal(types.ExprString(node))
+			return false
+		case *ast.Ident:
+			found = found || personal(node.Name)
+		}
+		return true
+	})
+	return found
+}
+
 // valueVerbs returns the positions of the %v verbs, with any flags, among the arguments of a format
 func valueVerbs(format string) []int {
 	var positions []int
@@ -113,6 +142,16 @@ func recordsOf(fn *ast.FuncDecl) map[string]bool {
 // lfx-self-serve-ops#1591: requests, signature records (they hold the signing URL) and user records are logged by identifier or size
 func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 	assert.Equal(t, []int{1, 2, 3}, valueVerbs("%s: %+v, %#v and %v, 100%% of %d"))
+	for value, want := range map[string]bool{"fullName": true, "claUser.Username": true, "input.AuthorityEmail.String()": true, "userSignatureEmail": true, "utils.StringValue(params.XEMAIL)": true, "claUser.FirstName": true, "user.LastName": true, "userIdentifier": true,
+		"lfUsername": false, "input.SendAsEmail": false, "emailSubject": false, "claUser.UserID": false, "len(emailBody)": false} {
+		assert.Equalf(t, want, personal(value), "%s", value)
+	}
+	for source, want := range map[string]bool{`fmt.Sprintf("%s %s", user.FirstName, user.UserID)`: true, `strings.ToLower(userEmail)`: true,
+		`utils.GetBestEmail(claUser)`: false, `len(emailBody)`: false, `signature.SignatureReferenceID`: false} {
+		expr, parseErr := parser.ParseExpr(source)
+		require.NoError(t, parseErr)
+		assert.Equalf(t, want, personalIn(expr), "%s", source)
+	}
 
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
@@ -127,14 +166,22 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 		require.NoError(t, err)
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
+			if !ok {
 				return true
 			}
 			method, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !map[string]bool{"Debugf": true, "Infof": true, "Warnf": true, "Errorf": true}[method.Sel.Name] {
+			if !ok {
+				return true
+			}
+			assert.NotEqualf(t, "SearchUsersByEmail", method.Sel.Name, "%s: the errors of this lookup carry the address", fset.Position(call.Pos()))
+			assert.NotEqualf(t, "SetAuthUserProperties", method.Sel.Name, "%s: this helper logs the caller's name and e-mail address", fset.Position(call.Pos()))
+			if len(call.Args) < 2 || !map[string]bool{"Debugf": true, "Infof": true, "Warnf": true, "Errorf": true}[method.Sel.Name] {
 				return true
 			}
 			if receiver, isIdent := method.X.(*ast.Ident); isIdent && receiver.Name == "fmt" {
+				for _, argument := range call.Args[1:] {
+					assert.Falsef(t, method.Sel.Name == "Errorf" && personalIn(argument), "%s puts a name or an e-mail address into an error: %s", fset.Position(call.Pos()), types.ExprString(argument))
+				}
 				return true
 			}
 			literal, ok := call.Args[0].(*ast.BasicLit)
@@ -151,6 +198,9 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 				value := types.ExprString(call.Args[position+1])
 				assert.Truef(t, errorValue.MatchString(value) || wholeValueLines[format+"|"+value], "%s logs the whole value of %s: %q", fset.Position(call.Pos()), value, format)
 			}
+			for _, argument := range call.Args[1:] {
+				assert.Falsef(t, personalIn(argument), "%s logs a name or an e-mail address: %s", fset.Position(call.Pos()), types.ExprString(argument))
+			}
 			return true
 		})
 		for _, declaration := range file.Decls {
@@ -162,6 +212,7 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 			for _, value := range logFieldValues(fn) {
 				fields++
 				assert.Falsef(t, records[types.ExprString(value)], "%s puts the whole record %s into the log fields", fset.Position(value.Pos()), types.ExprString(value))
+				assert.Falsef(t, personalIn(value), "%s puts a name or an e-mail address into the log fields: %s", fset.Position(value.Pos()), types.ExprString(value))
 			}
 		}
 	}
