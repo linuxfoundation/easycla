@@ -790,7 +790,6 @@ func (s *service) AssociateContributor(ctx context.Context, companySFID string, 
 		"functionName":   "v2.company.service.AssociateContributor",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 		"companySFID":    companySFID,
-		"userEmail":      userEmail,
 	}
 
 	orgClient := orgService.GetClient()

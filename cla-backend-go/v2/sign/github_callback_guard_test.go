@@ -48,11 +48,12 @@ func TestSignedIndividualCallbackGithubIgnoresForeignOrUnnamedEnvelopes(t *testi
 // the API model never carries the envelope, so the guard must read the raw row: a matching row lets the completion proceed
 func TestSignedIndividualCallbackGithubReadsTheEnvelopeFromTheRow(t *testing.T) {
 	payload := envelopeXML(recipientStatuses(DocusignCompleted), envelopeDocumentStatuses)
+	docuSignReports(t, docuSignCompleted, nil)
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 	signatureService := mock_signatures.NewMockSignatureService(ctrl)
 	signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a"}, nil)
-	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, nil)
+	signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, nil).Times(2)
 	stop := errors.New("stop after the signature update")
 	signatureService.EXPECT().UpdateSignature(gomock.Any(), "s1", gomock.Any()).Return(stop).Times(1)
 	svc := &service{signatureService: signatureService}
@@ -103,9 +104,10 @@ func TestOtherIndividualCallbacksApplyTheEnvelopeRule(t *testing.T) {
 		t.Run(name+" own envelope proceeds", func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			defer ctrl.Finish()
+			docuSignReports(t, docuSignCompleted, nil)
 			signatureService := mock_signatures.NewMockSignatureService(ctrl)
 			signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(&v1Models.Signature{SignatureID: "s1", ProjectID: "group-a"}, nil)
-			signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, nil)
+			signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(&signatures.ItemSignature{SignatureID: "s1", SignatureEnvelopeID: "e1"}, nil).Times(2)
 			stop := errors.New("stop after the signature update")
 			signatureService.EXPECT().UpdateSignature(gomock.Any(), "s1", gomock.Any()).Return(stop).Times(1)
 			assert.True(t, errors.Is(call(&service{signatureService: signatureService}), stop))
@@ -164,9 +166,10 @@ func TestCorporateCallbackAppliesTheEnvelopeRule(t *testing.T) {
 	t.Run("own envelope proceeds", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
+		docuSignReports(t, docuSignCompleted, nil)
 		signatureService := mock_signatures.NewMockSignatureService(ctrl)
 		signatureService.EXPECT().GetSignature(gomock.Any(), "s1").Return(signature, nil)
-		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row("e1"), nil)
+		signatureService.EXPECT().GetItemSignature(gomock.Any(), "s1").Return(row("e1"), nil).Times(2)
 		stop := errors.New("stop at the user lookup")
 		err := newService(t, signatureService, &callbackUsers{err: stop}).SignedCorporateCallback(context.Background(), byClientUser, "c1", "group-a")
 		assert.True(t, errors.Is(err, stop), "the guard let the callback through to the first lookup after it")
