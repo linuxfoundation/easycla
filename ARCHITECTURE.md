@@ -11,7 +11,8 @@ contracts, authorization, and external dependencies. Not EasyCLA's internal desi
 [architecture-proposal.md](docs/easycla-ss-migration/architecture-proposal.md) (P1–P10, reviewed 2026-07-20;
 P10 approved 2026-07-28) and
 [role-mapping-feasibility.md](docs/easycla-ss-migration/role-mapping-feasibility.md) (code-cited authorization
-analysis). Where they disagree with this document, **they are the record and this is stale**.
+analysis). Where they disagree with this document on a design decision (P1–P10), **they are the record and this
+is stale**. For implementation status, rollout and flag state, this document is newer and wins.
 
 **Milestone status (2026-12-02).** M1–M3 serve production traffic. Each launched behind a LaunchDarkly flag; all
 three flags were removed on 2026-11-06 ([lfx-self-serve#5231](https://github.com/linuxfoundation/lfx-self-serve/issues/5231)).
@@ -40,7 +41,7 @@ flowchart TB
         CCC["Corporate CLA Console + GraphQL BFF<br/>(retires with M3.3)"]
         PCC["PCC EasyCLA module<br/>(unchanged until M4)"]
     end
-    GW["lfx-gateway (Traefik)<br/>JWT signature + issuer · ACS warden · injects X-ACL"]
+    GW["lfx-gateway (Traefik)<br/>JWT signature + issuer · ACS authorization (OPA) · injects X-ACL"]
     subgraph backend["EasyCLA backend (system of record; not re-platformed before M5)"]
         V4["cla-backend-go — /v3 + /v4 Lambdas"]
         LEG["cla-backend-legacy — /v1 + /v2"]
@@ -79,7 +80,8 @@ Two facts shape everything else:
 ## 2. Authorization
 
 **Layer 1 — lfx-gateway.** Validates the JWT's **signature and issuer only** (the **audience check is
-explicitly disabled**), calls the ACS warden with username/path/method, 403s on denial, and injects a
+explicitly disabled**), authorizes username/path/method against ACS permissions (an OPA authorizer
+reading an ACS bundle from S3, not a request-time warden call), 403s on denial, and injects a
 base64-encoded `X-ACL` plus `X-Username`/`X-Email`.
 
 **Layer 2 — v4 handlers.** As a general rule v4 does **no JWT validation of its own**: `SwaggerAuth`
@@ -106,8 +108,8 @@ ACS, an LFX v1 service with its own database. **No CLA object types exist in the
 cannot express CLA authority; modeling it is deferred to M5.
 
 SS therefore **bridges rather than copies**: it gates UI on the user's **self permission check**
-(`POST user-service/v1/me/permissions/checks`) — the same ACS decision the gateway enforces, so UI gating and
-API enforcement agree by construction — and handles 403s gracefully instead of out-predicting enforcement. SS
+(`POST user-service/v1/me/permissions/checks`) — the same ACS permission data the gateway enforces, so UI gating and
+gateway enforcement normally agree — and handles 403s gracefully instead of out-predicting enforcement. SS
 builds no permission-string evaluator. The endpoint has no decommission timeline (ARCH-406, 2026-07-31).
 
 Three ACS properties leak into UX and cannot be designed away here: assignment is **asynchronous**, authorize
@@ -170,11 +172,10 @@ The v1 ID is the separate `userExternalID`; only that one falls under
 | `POST /v4/self-serve/prepare-sign` | M2 | verifies identity, creates the EasyCLA user record if missing, writes a one-day `active_signature:{userID}` session record, returns the Console hand-off `signUrl` |
 | `POST /v4/self-serve/request-corporate-signature` | M3 | initiates CCLA signing. Self-signing: 400 unless both `authority_acked` and `embargo_acked` are set. With `send_as_email` the named signatory signs by email instead: the acks are not required, but `cla_group_id`, `authority_name` and `authority_email` are |
 
-**M3's inventory is not yet complete.** Beyond the endpoint above, the org lens absorbs the Corporate
-Console's existing v4 operations (Approved List CRUD, employee acknowledgements, CLA-manager
-add/remove/designee, signed-CLA and activity views) plus the v3 org search and CLA metrics its BFF aggregates.
-Those stay enumerated in the [M3 brief](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md)
-until settled.
+**M3's other routes are documented in [docs/M3_ORG_LENS_API.md](docs/M3_ORG_LENS_API.md):** the company
+`cla-groups` read, `corporate-contributors`, the manager and acknowledgement write operations, and
+sanctioned-company write gating. The org lens also reuses the Corporate Console's existing v4 operations
+(Approved List CRUD, employee acknowledgements, CLA-manager add/remove/designee, signed-CLA and activity views).
 
 ### SS → Contributor Console (M2 hand-off)
 
@@ -224,7 +225,7 @@ hard-depend on v1 IDs it cannot resolve later: users resolve via the `lfx.lookup
 | Dependency | Used for | Contract note |
 |---|---|---|
 | **lfx-gateway** (Traefik) | routing + layer-1 authorization | The gateway route needs no change — `cla-service.yaml` sends anything off its unauthenticated path allow-list to the `secured` router (jwks + ACS). Each new operation also needs a companion ACS resource + permission declared in `acs-cli/services/11-cla-service.yaml`, but the acs-cli sync's create path (`sync/resources.go: buildResourcePayload`) never sends `object_type_id` on `POST /v1/api/resources` — every new resource lands as the server's default type regardless of the YAML, so registering the YAML alone is not sufficient. Dev required a manual `PUT /resources/{id}` per resource plus a refresh of the OPA bundle data the gateway authorizer reads from S3 (a warden/resource cache flush alone does not reach it) before scope checks worked (see `docs/M3_ORG_LENS_API.md`); the same manual step applies to every new operation in every environment |
-| **ACS** (LFX v1) | CLA role+scope truth | async assignment; ~30-min authorize cache; one-company-at-a-time grants |
+| **ACS** (LFX v1) | CLA role+scope truth | async assignment; ~30-min authorize cache; one-company-at-a-time grants. With the SSM flag `cla-acs-direct-roles-enabled-{stage}` on, EasyCLA grants CLA roles directly in ACS instead of through the Org Service |
 | **user-service / org-service** (LFX v1) | self permission checks; identity and org resolution | v1 IDs may not remain resolvable — see P9 |
 | **lfx-v2-member-service** (LFX v2) | finding or creating the Salesforce Account when a company is created from the lens (M3.2) | the v1 org-service learns of a new Account only after its own sync, so role grants for a new company must not wait on it |
 | **Auth0** (+ Management API) | authentication; identity linking; JWKS | the `http://lfx.dev/claims/username` claim is audience-conditional |
