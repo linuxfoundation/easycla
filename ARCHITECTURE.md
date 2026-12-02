@@ -94,10 +94,10 @@ Consequences for every client:
 - **Handlers trust `X-ACL`**, so the gateway is the authorization boundary and v4's invoke permissions are what
   must keep it the only path. **This has not been audited** — the spike scoping those permissions was never
   run. Treat it as a requirement to verify, not an established property.
-- **One exception** (P10): the My CLAs handlers re-verify the bearer against Auth0 JWKS in-handler, because an
+- **One exception** (P10): the My CLAs and `prepare-sign` handlers re-verify the bearer against Auth0 JWKS in-handler, because an
   `azp` claim is only trustworthy on a signature the handler checked itself
-  (`cla-backend-go/auth/trusted_caller.go`). That path is **inactive while its SSM parameter is unset** — the
-  current state — so the general rule describes every deployed request today.
+  (`cla-backend-go/auth/trusted_caller.go`). That path is **inactive in any stage whose allow-list SSM
+  parameter is unset**; there the general rule describes every request.
 
 ### Roles: bridge, don't migrate (P2)
 
@@ -135,15 +135,15 @@ resolves, aggregates, deduplicates, and enforces ownership.
 
 | Caller | Identity keys | Signature ownership |
 |---|---|---|
-| Untrusted (**SS today**) | every key verified against the caller's LF account via EasyCLA records, platform user-service, and the Auth0 Management API; unverifiable keys returned in `skippedIdentities` | enforced server-side; PDF route returns **404, never 403** |
+| Untrusted (default) | every key verified against the caller's LF account via EasyCLA records, platform user-service, and the Auth0 Management API; unverifiable keys returned in `skippedIdentities` | enforced server-side; PDF route returns **404, never 403** |
 | Admin / allow-listed `azp` | supplied directly, no per-key verification | enforced against the **supplied** set — such a caller can read another user's signatures and PDFs |
 
-**The trusted-caller path (P10) is deployed but inactive, and cannot simply be switched on**: SS's
-`apiGatewayToken` is the same token it hands every logged-in user as `v1Token` via `GET /api/profile/developer`,
-so allow-listing its client ID would let any user assert any identity. Activating P10 needs a **distinct
-server-only token** first. The `azp` mechanism is sound only while the client is confidential and its tokens
-never reach a browser; at M5 it is meant to be dropped in favour of EasyCLA calling the auth-service NATS RPC
-directly.
+**The trusted-caller path (P10)** is active only in a stage whose allow-list SSM parameter
+(`cla-ss-trusted-client-ids-{stage}`) names the SS client, and the verifier also requires the API Gateway
+audience on the token. The earlier blocker is gone: SS no longer exposes its `apiGatewayToken` to users
+([lfx-self-serve#2379](https://github.com/linuxfoundation/lfx-self-serve/pull/2379)). The `azp` mechanism is
+sound only while the client is confidential and its tokens never reach a browser; at M5 it is meant to be
+dropped in favour of EasyCLA calling the auth-service NATS RPC directly.
 
 ---
 
@@ -155,7 +155,8 @@ All integration goes through **one SS server-side `cla` module**, so an M5 re-pl
 to rework. Through **M1–M2** the only raw EasyCLA user ID reaching the browser is in `prepare-sign`'s
 `signUrl`, which embeds the user's UUID in the hand-off route. **M3 carries more**: its organization-list,
 manager-request and ECLA-invalidation responses expose `userID`/`user_id`
-([docs/M3_ORG_LENS_API.md](docs/M3_ORG_LENS_API.md)), which are v1 IDs subject to the mapping rules in
+([docs/M3_ORG_LENS_API.md](docs/M3_ORG_LENS_API.md)), which are internal EasyCLA user IDs, not LFX v1 IDs.
+The v1 ID is the separate `userExternalID`; only that one falls under
 [§v1-ID dependency](#v1-id-dependency-p9).
 
 | Endpoint | Milestone | Contract |
@@ -167,7 +168,7 @@ manager-request and ECLA-invalidation responses expose `userID`/`user_id`
 | `POST /v4/my-clas/{signatureID}/cla-manager-requests` | M2 | emails an approval/removal/contact request and returns a generated request ID; logs a best-effort audit event, persists **no request record**, and **never** signature state |
 | `GET /v4/cla-group/search` | M2 | CLA group / project / linked-org name and repo-URL resolution (in-process cache, ~30 min) |
 | `POST /v4/self-serve/prepare-sign` | M2 | verifies identity, creates the EasyCLA user record if missing, writes a one-day `active_signature:{userID}` session record, returns the Console hand-off `signUrl` |
-| `POST /v4/self-serve/request-corporate-signature` | M3 | initiates CCLA signing; 400 unless both `authority_acked` and `embargo_acked` are set |
+| `POST /v4/self-serve/request-corporate-signature` | M3 | initiates CCLA signing. Self-signing: 400 unless both `authority_acked` and `embargo_acked` are set. With `send_as_email` the named signatory signs by email instead: the acks are not required, but `cla_group_id`, `authority_name` and `authority_email` are |
 
 **M3's inventory is not yet complete.** Beyond the endpoint above, the org lens absorbs the Corporate
 Console's existing v4 operations (Approved List CRUD, employee acknowledgements, CLA-manager
@@ -222,7 +223,7 @@ hard-depend on v1 IDs it cannot resolve later: users resolve via the `lfx.lookup
 
 | Dependency | Used for | Contract note |
 |---|---|---|
-| **lfx-gateway** (Traefik) | routing + layer-1 authorization | The gateway route needs no change — `cla-service.yaml` sends anything off its unauthenticated path allow-list to the `secured` router (jwks + ACS). Each new operation also needs a companion ACS resource + permission declared in `acs-cli/services/11-cla-service.yaml`, but the acs-cli sync's create path (`sync/resources.go: buildResourcePayload`) never sends `object_type_id` on `POST /v1/api/resources` — every new resource lands as the server's default type regardless of the YAML, so registering the YAML alone is not sufficient. Dev required a manual `PUT /resources/{id}` per resource plus a warden/resource cache flush before scope checks worked (see `docs/M3_ORG_LENS_API.md`); the same manual step applies to every new operation in every environment |
+| **lfx-gateway** (Traefik) | routing + layer-1 authorization | The gateway route needs no change — `cla-service.yaml` sends anything off its unauthenticated path allow-list to the `secured` router (jwks + ACS). Each new operation also needs a companion ACS resource + permission declared in `acs-cli/services/11-cla-service.yaml`, but the acs-cli sync's create path (`sync/resources.go: buildResourcePayload`) never sends `object_type_id` on `POST /v1/api/resources` — every new resource lands as the server's default type regardless of the YAML, so registering the YAML alone is not sufficient. Dev required a manual `PUT /resources/{id}` per resource plus a refresh of the OPA bundle data the gateway authorizer reads from S3 (a warden/resource cache flush alone does not reach it) before scope checks worked (see `docs/M3_ORG_LENS_API.md`); the same manual step applies to every new operation in every environment |
 | **ACS** (LFX v1) | CLA role+scope truth | async assignment; ~30-min authorize cache; one-company-at-a-time grants |
 | **user-service / org-service** (LFX v1) | self permission checks; identity and org resolution | v1 IDs may not remain resolvable — see P9 |
 | **lfx-v2-member-service** (LFX v2) | finding or creating the Salesforce Account when a company is created from the lens (M3.2) | the v1 org-service learns of a new Account only after its own sync, so role grants for a new company must not wait on it |
