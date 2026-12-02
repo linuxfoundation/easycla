@@ -398,6 +398,13 @@ func (s *service) getEnvelopeRecipients(ctx context.Context, envelopeID string) 
 	return response.Signers, nil
 }
 
+// envelopeSignersStatus is DocuSign's answer to the signers lookup when it is not 200
+type envelopeSignersStatus int
+
+func (status envelopeSignersStatus) Error() string {
+	return fmt.Sprintf("unable to get the signers of the envelope - status code: %d", int(status))
+}
+
 // getEnvelopeSigners asks DocuSign for the signers of an envelope with their status, signing time and tab values
 func (s *service) getEnvelopeSigners(ctx context.Context, envelopeID string) ([]envelopeSigner, error) {
 	f := logrus.Fields{
@@ -430,7 +437,7 @@ func (s *service) getEnvelopeSigners(ctx context.Context, envelopeID string) ([]
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unable to get the signers of envelope %s - status code: %d", envelopeID, resp.StatusCode)
+		return nil, envelopeSignersStatus(resp.StatusCode)
 	}
 
 	var response envelopeSignersResponse

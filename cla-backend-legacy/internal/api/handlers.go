@@ -349,6 +349,22 @@ func validateURL(value string) (string, error) {
 	return value, nil
 }
 
+var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+
+// validateGerritURL accepts an https URL with a host name only: no IP literal, credentials or fragment (lfx-self-serve-ops#1585)
+func validateGerritURL(value string) (string, error) {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "https" || !gerritHostName.MatchString(parsed.Hostname()) || parsed.User != nil || strings.Contains(value, "#") {
+		return "", fmt.Errorf("Invalid URL specified")
+	}
+	return value, nil
+}
+
+// gerritConsoleURL is the Contributor Console link of a Gerrit agreement; the Gerrit URL travels as an encoded query value
+func gerritConsoleURL(consoleHost, projectID, contractType, gerritURL string) string {
+	return fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleHost, projectID, contractType, url.QueryEscape(gerritURL))
+}
+
 func getAttrStringSlice(item map[string]types.AttributeValue, key string) []string {
 	if item == nil {
 		return nil
@@ -1139,6 +1155,17 @@ func githubCommentContainsEasyCLACommand(commentBody string) bool {
 	return false
 }
 
+var mergeQueueHeadRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]+$`)
+
+// mergeGroupPullRequestNumber takes the number from GitHub's own queue branch name; the commit message, which the
+// contributor writes, is only the fallback (lfx-self-serve-ops#1600)
+func mergeGroupPullRequestNumber(headRef, message string) (string, bool) {
+	if matches := mergeQueueHeadRef.FindStringSubmatch(headRef); len(matches) == 2 {
+		return matches[1], true
+	}
+	return extractPullRequestNumberFromMergeGroupMessage(message)
+}
+
 func extractPullRequestNumberFromMergeGroupMessage(message string) (string, bool) {
 	message = strings.TrimSpace(message)
 	if message == "" {
@@ -1473,7 +1500,7 @@ func (h *Handlers) handleLegacyGithubMergeGroup(ctx context.Context, payload map
 		return errors.New("missing merge_group head_sha")
 	}
 	message := githubActivityStringValue(payload, "merge_group", "head_commit", "message")
-	changeRequestID, ok := extractPullRequestNumberFromMergeGroupMessage(message)
+	changeRequestID, ok := mergeGroupPullRequestNumber(githubActivityStringValue(payload, "merge_group", "head_ref"), message)
 	if !ok {
 		logging.Warnf("github merge_group ignored: unable to extract pull request number from merge_group head_commit.message")
 		return nil
@@ -2200,8 +2227,47 @@ func (h *Handlers) RequestCompanyAllowlistV2(w http.ResponseWriter, r *http.Requ
 // Python: cla/routes.py:709 invite_company_admin()
 // Calls: cla.controllers.user.invite_cla_manager
 
+// callerOwnsUserItem reports whether the user record is the signed-in user's: same LF username or one of its e-mail addresses
+func callerOwnsUserItem(authUser *auth.AuthUser, user map[string]types.AttributeValue) bool {
+	if username := strings.TrimSpace(authUser.Username); username != "" && strings.EqualFold(username, strings.TrimSpace(getAttrString(user, "lf_username"))) {
+		return true
+	}
+	email := strings.TrimSpace(authUser.Email)
+	if email == "" {
+		return false
+	}
+	for _, own := range append([]string{getAttrString(user, "lf_email")}, getAttrStringSlice(user, "user_emails")...) {
+		if strings.EqualFold(email, strings.TrimSpace(own)) {
+			return true
+		}
+	}
+	return false
+}
+
+// contributorOfRecord takes the contributor's name and e-mail from the user record, then from the token: never from the request body
+func contributorOfRecord(authUser *auth.AuthUser, user map[string]types.AttributeValue) (string, string) {
+	name, email := authUser.Username, authUser.Email
+	for _, key := range []string{"lf_username", "user_name"} {
+		if v := strings.TrimSpace(getAttrString(user, key)); v != "" {
+			name = v
+		}
+	}
+	for _, own := range append(getAttrStringSlice(user, "user_emails"), getAttrString(user, "lf_email")) {
+		if v := strings.TrimSpace(own); v != "" {
+			email = v
+		}
+	}
+	return name, email
+}
+
 func (h *Handlers) InviteCompanyAdminV2(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// the invitation is sent in the signed-in user's name only (lfx-self-serve-ops#1568)
+	authUser, authErrResp, authErr := h.authValidator.Authenticate(r.Header)
+	if authErr != nil {
+		respond.JSON(w, http.StatusUnauthorized, authErrResp)
+		return
+	}
 	if h.users == nil || h.projects == nil || h.companies == nil || h.companyInvites == nil || h.cclaAllowlistReqs == nil {
 		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"server": "stores not configured"}})
 		return
@@ -2267,6 +2333,14 @@ func (h *Handlers) InviteCompanyAdminV2(w http.ResponseWriter, r *http.Request) 
 		errStr := "User not found"
 		msg := fmt.Sprintf("unable to load user by id: %s for inviting company admin - error: %s", contributorID, errStr)
 		respond.JSON(w, http.StatusOK, map[string]any{"errors": map[string]any{"user_id": contributorID, "message": msg, "error": errStr}})
+		return
+	}
+	if !callerOwnsUserItem(authUser, user) {
+		respond.JSON(w, http.StatusForbidden, map[string]any{"errors": map[string]any{"user_id": "the user is not the signed-in user"}})
+		return
+	}
+	if contributorName, contributorEmail = contributorOfRecord(authUser, user); !validEmailLikePython(contributorEmail) {
+		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"contributor_email": "Invalid email address specified"}})
 		return
 	}
 
@@ -2342,13 +2416,6 @@ func (h *Handlers) InviteCompanyAdminV2(w http.ResponseWriter, r *http.Request) 
 	if err := h.companyInvites.PutItem(ctx, inviteItem); err != nil {
 		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"company_invite": err.Error()}})
 		return
-	}
-
-	// Python: if contributor_name is None, use user.get_user_name().
-	if !hasContributorName {
-		if u := strings.TrimSpace(getAttrString(user, "user_name")); u != "" {
-			contributorName = u
-		}
 	}
 
 	logMsg := fmt.Sprintf("sent email to CLA Manager: %s with email %s for project %s and company %s to user %s with email %s", claManagerName, claManagerEmail, projectName, companyName, contributorName, contributorEmail)
@@ -10765,7 +10832,7 @@ func (h *Handlers) CreateGerritInstanceV1(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	validatedURL, err := validateURL(req.GerritURL)
+	validatedURL, err := validateGerritURL(req.GerritURL)
 	if err != nil {
 		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"gerrit_url": err.Error()}})
 		return
@@ -10935,9 +11002,9 @@ func (h *Handlers) GetAgreementHtmlV2(w http.ResponseWriter, r *http.Request) {
 
 	consoleURL := ""
 	if projVersion == "v2" {
-		consoleURL = fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleV2, projectID, contractType, gerritURL)
+		consoleURL = gerritConsoleURL(consoleV2, projectID, contractType, gerritURL)
 	} else {
-		consoleURL = fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleV1, projectID, contractType, gerritURL)
+		consoleURL = gerritConsoleURL(consoleV1, projectID, contractType, gerritURL)
 	}
 
 	var contractTypeTitle string

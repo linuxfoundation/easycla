@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
@@ -194,6 +195,24 @@ func TestAFailedDocuSignLookupIsTriedAgain(t *testing.T) {
 	require.NotNil(t, signer)
 	assert.Equal(t, docuSignSignedAt, signer.SignedDateTime)
 	assert.Equal(t, 2, *lookups)
+}
+
+func TestOnlyALookupThatCanSucceedIsTriedAgain(t *testing.T) {
+	for status, want := range map[int]int{http.StatusNotFound: 1, http.StatusUnauthorized: 1, http.StatusTooManyRequests: confirmationAttempts, http.StatusBadGateway: confirmationAttempts} {
+		lookups := docuSignReports(t, "", envelopeSignersStatus(status))
+		signer, err := (&service{}).confirmedSigner(context.Background(), nil, "s1", "e1")
+		assert.Nil(t, signer)
+		assert.ErrorIs(t, err, envelopeSignersStatus(status))
+		assert.Equalf(t, want, *lookups, "status %d", status)
+	}
+
+	lookups := docuSignReports(t, "", errors.New("connection reset"))
+	confirmationPause = time.Hour
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := (&service{}).confirmedSigner(cancelled, nil, "s1", "e1")
+	assert.ErrorIs(t, err, context.Canceled, "a cancelled request does not wait for another try")
+	assert.Equal(t, 1, *lookups)
 }
 
 func TestARepeatedCompletionDoesNotRewriteASignedRow(t *testing.T) {

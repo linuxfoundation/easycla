@@ -42,7 +42,7 @@ var wholeValueLines = map[string]bool{
 var errorValue = regexp.MustCompile(`(?i)err(\.Error\(\))?$`)
 
 // personalValue matches an expression that holds a person's name or e-mail address; sendAsEmail is a flag
-var personalValue = regexp.MustCompile(`(?i)(^|\.)(\w*e-?mail|fullname|\w*signatoryname|authorityname|\w*signaturename|\w*managername|username)(\.String\(\))?\)?$`)
+var personalValue = regexp.MustCompile(`(?i)(^|\.)(\w*e-?mail|fullname|firstname|lastname|\w*signatoryname|authorityname|\w*signaturename|\w*managername|username)(\.String\(\))?\)?$`)
 
 func personal(value string) bool {
 	return personalValue.MatchString(value) && !strings.HasSuffix(strings.ToLower(value), "sendasemail")
@@ -120,7 +120,7 @@ func recordsOf(fn *ast.FuncDecl) map[string]bool {
 // lfx-self-serve-ops#1591: requests, signature records (they hold the signing URL) and user records are logged by identifier or size
 func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 	assert.Equal(t, []int{1, 2, 3}, valueVerbs("%s: %+v, %#v and %v, 100%% of %d"))
-	for value, want := range map[string]bool{"fullName": true, "claUser.Username": true, "input.AuthorityEmail.String()": true, "userSignatureEmail": true, "utils.StringValue(params.XEMAIL)": true,
+	for value, want := range map[string]bool{"fullName": true, "claUser.Username": true, "input.AuthorityEmail.String()": true, "userSignatureEmail": true, "utils.StringValue(params.XEMAIL)": true, "claUser.FirstName": true, "user.LastName": true,
 		"lfUsername": false, "input.SendAsEmail": false, "emailSubject": false, "claUser.UserID": false, "len(emailBody)": false} {
 		assert.Equalf(t, want, personal(value), "%s", value)
 	}
@@ -146,6 +146,9 @@ func TestLogLinesPrintNoWholeRecords(t *testing.T) {
 				return true
 			}
 			if receiver, isIdent := method.X.(*ast.Ident); isIdent && receiver.Name == "fmt" {
+				for _, argument := range call.Args[1:] {
+					assert.Falsef(t, method.Sel.Name == "Errorf" && personal(types.ExprString(argument)), "%s puts a name or an e-mail address into an error: %s", fset.Position(call.Pos()), types.ExprString(argument))
+				}
 				return true
 			}
 			literal, ok := call.Args[0].(*ast.BasicLit)

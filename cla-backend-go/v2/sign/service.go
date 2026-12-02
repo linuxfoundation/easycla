@@ -737,7 +737,7 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3
@@ -880,9 +880,13 @@ var (
 // the callback routes take no token, so a payload alone proves nothing (lfx-self-serve-ops#1663)
 func (s *service) confirmedSigner(ctx context.Context, f logrus.Fields, signatureID, envelopeID string) (*envelopeSigner, error) {
 	signers, err := envelopeSigners(s, ctx, envelopeID)
-	for attempt := 2; err != nil && attempt <= confirmationAttempts; attempt++ {
+	for attempt := 2; err != nil && retryableLookup(err) && attempt <= confirmationAttempts; attempt++ {
 		log.WithFields(f).WithError(err).Warnf("unable to ask DocuSign about envelope %s - trying again (%d of %d)", envelopeID, attempt, confirmationAttempts)
-		time.Sleep(confirmationPause)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(confirmationPause):
+		}
 		signers, err = envelopeSigners(s, ctx, envelopeID)
 	}
 	if err != nil {
@@ -894,6 +898,12 @@ func (s *service) confirmedSigner(ctx context.Context, f logrus.Fields, signatur
 		log.WithFields(f).Warnf("DocuSign does not report envelope %s as completed for signature %s - ignoring the callback", envelopeID, signatureID)
 	}
 	return signer, nil
+}
+
+// retryableLookup reports whether a failed signers lookup can succeed on another try: a 4xx answer other than 429 cannot
+func retryableLookup(err error) bool {
+	var status envelopeSignersStatus
+	return !errors.As(err, &status) || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
 // completedSigner picks the completed signer sent for this signature; an e-mailed signatory carries no client user id
@@ -922,7 +932,8 @@ func (s *service) confirmedIndividualCompletion(ctx context.Context, f logrus.Fi
 	return signer, nil
 }
 
-// recordIndividualCompletion marks the row signed with the values DocuSign confirmed; a signed row is not rewritten
+// recordIndividualCompletion marks the row signed with the values DocuSign confirmed; a signed row is not rewritten,
+// and the steps after it still run so that a redelivered callback can finish a failed one
 func (s *service) recordIndividualCompletion(ctx context.Context, signature *v1Models.Signature, payload []byte, signer *envelopeSigner, currentTime string) error {
 	if signature.SignatureSigned {
 		return nil
@@ -1170,7 +1181,7 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3
@@ -1336,7 +1347,7 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return nil, fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return nil, fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3

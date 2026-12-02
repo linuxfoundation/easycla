@@ -365,6 +365,10 @@ func newLegacyAuthzHarness(t *testing.T) *legacyAuthzHarness {
 	mustStore(err)
 	h.githubOrgs, err = store.NewGitHubOrgsStoreFromEnv(ctx)
 	mustStore(err)
+	h.companyInvites, err = store.NewCompanyInvitesStoreFromEnv(ctx)
+	mustStore(err)
+	h.cclaAllowlistReqs, err = store.NewCCLAAllowlistRequestsStoreFromEnv(ctx)
+	mustStore(err)
 
 	// Two Salesforce projects (A, B), each with one CLA group; "manager-a"/"manager-b" hold user permissions for
 	// one project, "manager-ab" for both; "pm-a" is in CLA group A's project_acl; "cla-manager" is the company's

@@ -3151,7 +3151,12 @@ paths:
               projectName:
                 $ref: './common/properties/cla-group-name.yaml'
               companyName:
-                $ref: './common/properties/company-name.yaml'
+                type: string
+                description: Name of the company
+                example: "Linux Foundation"
+                pattern: '^[^<>]*$'
+                minLength: 2
+                maxLength: 100
       responses:
         '200':
           description: 'Success'

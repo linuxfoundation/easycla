@@ -45,3 +45,25 @@ func TestService_AddGerrit(t *testing.T) {
 	assert.NoError(t, err)
 
 }
+
+// lfx-self-serve-ops#1585: a Gerrit instance is stored only with an https URL on a host name
+func TestService_AddGerritRefusesOtherURLs(t *testing.T) {
+	for _, accepted := range []string{"https://gerrit.onap.org", "https://gerrit.o-ran-sc.org/r/", "https://Gerrit.Example.org:8443/infra?x=1"} {
+		assert.Truef(t, validGerritURL(accepted), "%s", accepted)
+	}
+	gerritName := "Gerrit"
+	for _, refused := range []string{"http://gerrit.onap.org", "javascript://gerrit.onap.org/%0aalert(1)", "https://127.0.0.1", "https://[::1]/", "https://2130706433",
+		"https://localhost", "https://user:secret@gerrit.onap.org", "https://gerrit.onap.org/#fragment", "ftp://gerrit.onap.org", "https:///r"} {
+		t.Run(refused, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			// the repository is asked for the name only: nothing is stored
+			mockRepo := gerritsMock.NewMockRepository(ctrl)
+			mockRepo.EXPECT().ExistsByName(gomock.Any(), gerritName).Return(nil, nil)
+			gerritURL := refused
+			gerrit, err := NewService(mockRepo).AddGerrit(context.TODO(), "projectID", "projectSFID", &models.AddGerritInput{GerritName: &gerritName, GerritURL: &gerritURL}, &models.ClaGroup{ProjectID: "projectID"})
+			assert.Nil(t, gerrit)
+			assert.EqualError(t, err, "gerrit_url must be an https URL with a host name")
+		})
+	}
+}

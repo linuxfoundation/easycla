@@ -78,7 +78,7 @@ const (
 	//CCLAECLA representing user removal under CCLA + ECLA
 	CCLAECLA = "CCLAECLA"
 	//CCLA representing normal use case of user under CCLA
-	CCLA = "ICLA"
+	CCLA = "CCLA"
 	//ICLA representing individual use case
 	ICLA = "ICLA"
 )
