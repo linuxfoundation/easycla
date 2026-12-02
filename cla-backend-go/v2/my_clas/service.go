@@ -275,8 +275,12 @@ func (s *service) GetMyClas(ctx context.Context, caller *Caller, requested *Iden
 			row.ClaType = utils.ClaTypeECLA
 			row.CompanyID = sig.SignatureUserCompanyID
 			if companyModel := data.companies[sig.SignatureUserCompanyID]; companyModel != nil {
+				row.CompanySFID = companyModel.CompanyExternalID
 				row.CompanyName = companyModel.CompanyName
 				row.SigningEntityName = companyModel.SigningEntityName
+			}
+			if ccla := data.cclas[cclaKey(sig.SignatureProjectID, sig.SignatureUserCompanyID)]; ccla != nil {
+				row.CclaSignatureID = ccla.SignatureID
 			}
 			sanction := data.sanctions[sig.SignatureUserCompanyID]
 			row.Flagged = sanction.flagged
