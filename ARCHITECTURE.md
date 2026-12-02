@@ -13,14 +13,16 @@ P10 approved 2026-07-28) and
 [role-mapping-feasibility.md](docs/easycla-ss-migration/role-mapping-feasibility.md) (code-cited authorization
 analysis). Where they disagree with this document, **they are the record and this is stale**.
 
-**Milestone status.** "Implemented" means *merged and deployed behind a LaunchDarkly flag*, not serving
-production traffic. The program aims to complete M1–M3; **M4 and M5 are not planned** ([below](#not-planned)).
+**Milestone status (2026-12-02).** M1–M3 serve production traffic. Each launched behind a LaunchDarkly flag; all
+three flags were removed on 2026-11-06 ([lfx-self-serve#5231](https://github.com/linuxfoundation/lfx-self-serve/issues/5231)).
+M3 continues in two follow-on releases, M3.2 and M3.3. **M4 is in product design and M5 is not planned**
+([below](#after-m3)).
 
 | # | Milestone | Status | Retires |
 |---|---|---|---|
-| [M1](specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Implemented**, behind `my-clas-enabled` | — |
-| [M2](specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions; hands off to the Contributor Console | **Implemented**, behind `my-clas-m2-enabled` (fail closed) | — |
-| [M3](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens) | **In progress** (started 2026-09) | Corporate CLA Console **+ its GraphQL BFF** |
+| [M1](specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Live in production** | — |
+| [M2](specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions; hands off to the Contributor Console | **Live in production** | — |
+| [M3](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens, being renamed Company lens) | **Live in production** since 2026-10-19. M3.2 (create a company from the lens, [lfx-self-serve#3797](https://github.com/linuxfoundation/lfx-self-serve/issues/3797)) is live since 2026-11-18; M3.3 (import the remaining companies and retire the Console, [lfx-self-serve#5633](https://github.com/linuxfoundation/lfx-self-serve/issues/5633)) is in progress | Corporate CLA Console **+ its GraphQL BFF**, with M3.3 |
 
 ---
 
@@ -33,10 +35,10 @@ through M1–M3. SS holds no CLA storage and caches no agreement data beyond req
 ```mermaid
 flowchart TB
     subgraph clients["Clients"]
-        SS["LFX Self Serve (LFX One)<br/>Me lens: M1–M2 · Org lens: M3"]
+        SS["LFX Self Serve<br/>Me lens: M1–M2 · Org lens: M3"]
         CTC["Contributor Console<br/>(runs the signing ceremony)"]
-        CCC["Corporate CLA Console + GraphQL BFF<br/>(retired by M3)"]
-        PCC["PCC EasyCLA module<br/>(unchanged — M4 not planned)"]
+        CCC["Corporate CLA Console + GraphQL BFF<br/>(retires with M3.3)"]
+        PCC["PCC EasyCLA module<br/>(unchanged until M4)"]
     end
     GW["lfx-gateway (Traefik)<br/>JWT signature + issuer · ACS warden · injects X-ACL"]
     subgraph backend["EasyCLA backend (system of record; not re-platformed before M5)"]
@@ -197,11 +199,14 @@ hold through M3.
 - **DocuSign never moves** (P4): envelope state, webhooks, and PDF storage stay in `v2/sign`; clients only
   fetch a `sign_url` and redirect. **Email-based CCLA signatory signing is preserved** (P8) — the signatory is
   never forced into SS or LF SSO.
-- **Cutover is a config flip** (P5): LaunchDarkly flags for the lenses. Flag rollback is instant, and no
-  milestone through M3 writes data a rollback would strand. The SSM PR-check redirect base is a *potential*
-  lever, not an exercised one — **M2 deliberately left it unchanged**. **M3 still owes its own rollback plan**:
-  retiring the Corporate Console changes routing and entry points (email, designee links) that a lens flag
-  does not reverse.
+- **Cutover was flag-gated** (P5): each lens launched dark behind a LaunchDarkly flag. All three flags
+  (`my-clas-enabled`, `my-clas-m2-enabled`, `org-lens-cla-m3-enabled`) were removed on 2026-11-06
+  ([lfx-self-serve#5231](https://github.com/linuxfoundation/lfx-self-serve/issues/5231)), so **no flag rollback remains**: reverting a lens now means a Self Serve release. No
+  milestone through M3 writes data a rollback would strand. The SSM PR-check redirect base was never used as
+  a lever (**M2 deliberately left it unchanged**). **Retiring the Corporate Console (M3.3) is not
+  flag-reversible**: it changes routing and entry points (email, designee links). Email links and the
+  Contributor Console hand-off switch per company: to the lens when the company sits on a live Salesforce
+  Account, to the Console otherwise.
 
 ### v1-ID dependency (P9)
 
@@ -217,15 +222,16 @@ hard-depend on v1 IDs it cannot resolve later: users resolve via the `lfx.lookup
 
 | Dependency | Used for | Contract note |
 |---|---|---|
-| **lfx-gateway** (Traefik) | routing + layer-1 authorization | The gateway route needs no change — `cla-service.yaml` sends anything off its unauthenticated path allow-list to the `secured` router (jwks + ACS). Each new operation also needs a companion ACS resource + permission declared in `acs-cli/services/11-cla-service.yaml`, but the acs-cli sync's create path (`sync/resources.go: buildResourcePayload`) never sends `object_type_id` on `POST /v1/api/resources` — every new resource lands as the server's default type regardless of the YAML, so registering the YAML alone is not sufficient. Dev required a manual `PUT /resources/{id}` per resource plus a warden/resource cache flush before scope checks worked (see `docs/M3_ORG_LENS_API.md`); the same manual step is needed on prod before M3 goes live |
+| **lfx-gateway** (Traefik) | routing + layer-1 authorization | The gateway route needs no change — `cla-service.yaml` sends anything off its unauthenticated path allow-list to the `secured` router (jwks + ACS). Each new operation also needs a companion ACS resource + permission declared in `acs-cli/services/11-cla-service.yaml`, but the acs-cli sync's create path (`sync/resources.go: buildResourcePayload`) never sends `object_type_id` on `POST /v1/api/resources` — every new resource lands as the server's default type regardless of the YAML, so registering the YAML alone is not sufficient. Dev required a manual `PUT /resources/{id}` per resource plus a warden/resource cache flush before scope checks worked (see `docs/M3_ORG_LENS_API.md`); the same manual step applies to every new operation in every environment |
 | **ACS** (LFX v1) | CLA role+scope truth | async assignment; ~30-min authorize cache; one-company-at-a-time grants |
 | **user-service / org-service** (LFX v1) | self permission checks; identity and org resolution | v1 IDs may not remain resolvable — see P9 |
+| **lfx-v2-member-service** (LFX v2) | finding or creating the Salesforce Account when a company is created from the lens (M3.2) | the v1 org-service learns of a new Account only after its own sync, so role grants for a new company must not wait on it |
 | **Auth0** (+ Management API) | authentication; identity linking; JWKS | the `http://lfx.dev/claims/username` claim is audience-conditional |
 | **DocuSign** | e-signature | server-side only, in `v2/sign` |
 | **DynamoDB + S3** | 19 tables; signed PDFs | unchanged through M3; PDFs served as presigned URLs |
 | **Sanctions Screening Service** | OFAC/embargo screening | sets **Revoked**; system-owned, never set by SS |
 | **GitHub** (public org membership) | evaluating whether an ECLA is still covered by an Approved List | a lookup failure makes a row **unevaluable**, not invalid (`EvaluateUserApproval`) |
-| **LaunchDarkly** | dark launch | `my-clas-enabled` (M1), `my-clas-m2-enabled` (M2, fail closed) |
+| **LaunchDarkly** | dark launch of each lens (historical) | the three lens flags (`my-clas-enabled`, `my-clas-m2-enabled`, `org-lens-cla-m3-enabled`) were removed on 2026-11-06 |
 | **Salesforce**, via LFX Platform APIs | project/company records | reached through the platform services, not directly |
 | **Elasticsearch / Snowflake** | CLA metrics/analytics the Corporate Console's BFF aggregates | **M3 only** — inherited when the BFF is retired; audit usage before porting |
 | **Email / notification services** | CLA-manager requests, designee and signatory invitations | **M3 only** for the Console's flows; M2's requests already send mail from v4 |
@@ -248,10 +254,11 @@ Recorded because they constrain M3 design, not as a defect list:
 
 ---
 
-## Not planned
+## After M3
 
-**M4 — EasyCLA administration in the Project lens.** Whether project-level admin moves to SS or stays in PCC
-is an open product decision; PCC's EasyCLA module remains the only place project admins configure EasyCLA.
+**M4 — EasyCLA administration in the Project lens.** In product design since 2026-11: the direction is to move
+PCC's EasyCLA module into the Self Serve Project lens. No architecture is decided yet, and until it ships PCC's
+EasyCLA module remains the only place project admins configure EasyCLA.
 [Design option](specs/001-easycla-ss-integration-fable/04-milestone-project-lens-pcc-fable.md).
 
 **M5 — EasyCLA API as an LFX V2 Kubernetes service** (optionally DynamoDB → Postgres). Where Heimdall,
@@ -259,5 +266,5 @@ NATS-native integration, OpenFGA modeling of CLA objects, and retirement of the 
 the legacy `/v1`+`/v2` surface) would land. Separately gated.
 [Design option](specs/001-easycla-ss-integration-fable/05-milestone-k8s-v2-api-fable.md).
 
-Neither is committed scope and either may never be implemented. Anything above described as "until M5" should
+M5 is not committed scope and may never be implemented. Anything above described as "until M5" should
 be read as **indefinite**.
