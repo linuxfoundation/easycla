@@ -128,7 +128,12 @@ try {
         check('ORGSIGN-DESIGNEE', false, `POST ${LIST}/designee -> ${designee ? designee.status() : 'not observed'} ${body.slice(0, 160)}; ${ID1} cannot become the initial CLA manager for ${GROUP} - probe POST /v4/company/<companyId>/project/<projectSfid>/cla-manager-designee for the reason or point ORGSIGN_GROUP at another unsigned group`);
         throw new Stop('designee refused');
       }
-      await page.getByTestId('org-easycla-attestation-dialog').waitFor({ timeout: 45000 });
+      // the lens goes back to the overview after the designee step: "Proceed with signing" opens the attestation
+      const attestation = page.getByTestId('org-easycla-attestation-dialog');
+      await attestation.waitFor({ timeout: 8000 }).catch(async () => {
+        await page.getByTestId('org-easycla-detail-start-cla').click();
+        await attestation.waitFor({ timeout: 45000 });
+      });
     } else info('ORGSIGN-MANAGER-QUESTION', 'not shown (viewer already holds a CLA role on the project)');
     for (const id of ['org-easycla-attestation-authority', 'org-easycla-attestation-embargo']) {
       const box = page.getByTestId(id);

@@ -68,6 +68,7 @@ const (
 	ReasonTargetNotLive     = "target_not_live"
 	ReasonNotImported       = "not_imported"
 	ReasonSkipConflict      = "skip_conflict"
+	ReasonMoveChain         = "move_chain"
 	ReasonMissingWebsite    = "missing_website"
 	ReasonApexError         = "apex_error"
 

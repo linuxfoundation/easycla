@@ -15,12 +15,14 @@ import (
 const trueString = "true"
 
 // Mapping actions produced by Salesforce (mapping file or Apex); ActionCreate is a reviewer's request
-// to create the Account at apply, it carries no new_id.
+// to create the Account at apply, it carries no new_id; ActionMove is a reviewer's request to rewrite
+// an id onto another Account even when its own Account is live.
 const (
 	ActionMatched   = "matched"
 	ActionCreated   = "created"
 	ActionAmbiguous = "ambiguous"
 	ActionCreate    = "create"
+	ActionMove      = "move"
 )
 
 // MappingRow is one old_id,new_id,action,approved line.
@@ -94,7 +96,7 @@ func ParseMapping(r io.Reader) (*Mapping, error) {
 			return nil, fmt.Errorf("mapping line %d: duplicate old_id %s", line, row.OldID)
 		}
 		switch row.Action {
-		case ActionMatched, ActionCreated:
+		case ActionMatched, ActionCreated, ActionMove:
 			if !IsSFID(row.NewID) {
 				return nil, fmt.Errorf("mapping line %d: new_id %q is not a Salesforce account id", line, row.NewID)
 			}
@@ -105,7 +107,7 @@ func ParseMapping(r io.Reader) (*Mapping, error) {
 				return nil, fmt.Errorf("mapping line %d: action create takes no new_id (the Account gets its id at apply)", line)
 			}
 		default:
-			return nil, fmt.Errorf("mapping line %d: action must be matched|created|ambiguous|create", line)
+			return nil, fmt.Errorf("mapping line %d: action must be matched|created|ambiguous|create|move", line)
 		}
 		m.Rows[row.OldID] = row
 	}
@@ -124,7 +126,7 @@ func (m *Mapping) Resolve(oldID string) (newID, action, reason string) {
 	switch {
 	case row.Action == ActionAmbiguous:
 		return "", row.Action, ReasonMappingAmbiguous
-	case (row.Action == ActionMatched || row.Action == ActionCreate) && !row.Approved:
+	case (row.Action == ActionMatched || row.Action == ActionCreate || row.Action == ActionMove) && !row.Approved:
 		return "", row.Action, "mapping_not_approved"
 	case row.Action == ActionCreate:
 		return "", row.Action, ""
@@ -138,4 +140,10 @@ func (m *Mapping) Resolve(oldID string) (newID, action, reason string) {
 func (m *Mapping) Creates(oldID string) bool {
 	_, action, reason := m.Resolve(oldID)
 	return action == ActionCreate && reason == ""
+}
+
+// Moves reports an approved move row for oldID.
+func (m *Mapping) Moves(oldID string) bool {
+	newID, action, reason := m.Resolve(oldID)
+	return action == ActionMove && reason == "" && newID != ""
 }

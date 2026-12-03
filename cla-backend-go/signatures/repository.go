@@ -3859,6 +3859,29 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 	expressionAttributeValues := map[string]*dynamodb.AttributeValue{}
 	haveAdditions := false
 	updateExpression := ""
+	// the approvals table follows the signature write: at once for a removed column, else after the final update;
+	// a caller that asked through deferApprovalTableUpdates runs these writes itself
+	var approvalTableUpdates []func()
+	runApprovalTableUpdates := func(updates ...func()) {
+		if deferred, ok := ctx.Value(approvalTableUpdatesKey{}).(*[]func()); ok {
+			*deferred = append(*deferred, updates...)
+			return
+		}
+		for _, update := range updates {
+			update()
+		}
+	}
+	updateApprovalTableAfterWrite := func(attrList *dynamodb.AttributeValue, approvalList []string, criteria string, add bool) {
+		companyName := cclaSignature.SignatureReferenceName
+		update := func() {
+			repo.updateApprovalTable(ctx, approvalList, criteria, signatureID, projectID, companyID, companyName, add)
+		}
+		if attrList == nil || attrList.L == nil {
+			runApprovalTableUpdates(update)
+			return
+		}
+		approvalTableUpdates = append(approvalTableUpdates, update)
+	}
 
 	employeeSignatureParams := signatures.GetProjectCompanyEmployeeSignaturesParams{
 		ProjectID: projectID,
@@ -3922,12 +3945,12 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		log.WithFields(f).Debugf("updating approval list table")
 
 		if params.AddEmailApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddEmailApprovalList, utils.EmailApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddEmailApprovalList, utils.EmailApprovalCriteria, true)
 		}
 
 		// if email removal update signature approvals
 		if params.RemoveEmailApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.RemoveEmailApprovalList, utils.EmailApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveEmailApprovalList, utils.EmailApprovalCriteria, false)
 			log.WithFields(f).Debugf("removing email: %+v from the Approved List", params.RemoveEmailApprovalList)
 			var wg sync.WaitGroup
 			wg.Add(len(params.RemoveEmailApprovalList))
@@ -4069,7 +4092,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 		log.WithFields(f).Debugf("updating approval list table")
 		if params.AddDomainApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddDomainApprovalList, utils.DomainApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddDomainApprovalList, utils.DomainApprovalCriteria, true)
 		}
 
 		if params.RemoveDomainApprovalList != nil {
@@ -4110,7 +4133,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 			if _, _, recheckErr := repo.invalidateSignatures(ctx, &approvalList, claManager, eventArgs); recheckErr != nil {
 				log.WithFields(f).WithError(recheckErr).Warn("some acknowledgment re-checks of the domain removal failed - the removal continues")
 			}
-			repo.updateApprovalTable(ctx, params.RemoveDomainApprovalList, utils.DomainApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveDomainApprovalList, utils.DomainApprovalCriteria, false)
 		}
 	}
 
@@ -4135,11 +4158,11 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		}
 
 		if params.AddGithubUsernameApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddGithubUsernameApprovalList, utils.GithubUsernameApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddGithubUsernameApprovalList, utils.GithubUsernameApprovalCriteria, true)
 		}
 		if params.RemoveGithubUsernameApprovalList != nil {
 
-			repo.updateApprovalTable(ctx, params.RemoveGithubUsernameApprovalList, utils.GithubUsernameApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveGithubUsernameApprovalList, utils.GithubUsernameApprovalCriteria, false)
 			// if email removal update signature approvals
 			if params.RemoveGithubUsernameApprovalList != nil {
 				var wg sync.WaitGroup
@@ -4277,11 +4300,11 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		}
 
 		if params.AddGithubOrgApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddGithubOrgApprovalList, utils.GithubOrgApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddGithubOrgApprovalList, utils.GithubOrgApprovalCriteria, true)
 		}
 
 		if len(params.RemoveGithubOrgApprovalList) > 0 {
-			repo.updateApprovalTable(ctx, params.RemoveGithubOrgApprovalList, utils.GithubOrgApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveGithubOrgApprovalList, utils.GithubOrgApprovalCriteria, false)
 		}
 	}
 
@@ -4305,10 +4328,10 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 			updateExpression = updateExpression + " #GLU = :glu, "
 		}
 		if params.AddGitlabUsernameApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddGitlabUsernameApprovalList, utils.GitlabUsernameApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddGitlabUsernameApprovalList, utils.GitlabUsernameApprovalCriteria, true)
 		}
 		if params.RemoveGitlabUsernameApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.RemoveGitlabUsernameApprovalList, utils.GitlabUsernameApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveGitlabUsernameApprovalList, utils.GitlabUsernameApprovalCriteria, false)
 			// if email removal update signature approvals
 			if params.RemoveGitlabUsernameApprovalList != nil {
 				approvalList.Criteria = utils.GitlabUsernameCriteria
@@ -4433,11 +4456,11 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		}
 
 		if params.AddGitlabOrgApprovalList != nil {
-			repo.updateApprovalTable(ctx, params.AddGitlabOrgApprovalList, utils.GitlabOrgApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, true)
+			updateApprovalTableAfterWrite(attrList, params.AddGitlabOrgApprovalList, utils.GitlabOrgApprovalCriteria, true)
 		}
 
 		if len(params.RemoveGitlabOrgApprovalList) > 0 {
-			repo.updateApprovalTable(ctx, params.RemoveGitlabOrgApprovalList, utils.GitlabOrgApprovalCriteria, signatureID, projectID, companyID, cclaSignature.SignatureReferenceName, false)
+			updateApprovalTableAfterWrite(attrList, params.RemoveGitlabOrgApprovalList, utils.GitlabOrgApprovalCriteria, false)
 		}
 	}
 	// Ensure at least one value is set for us to update
@@ -4470,6 +4493,8 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		return nil, updateErr
 	}
 
+	runApprovalTableUpdates(approvalTableUpdates...)
+
 	// Query the CCLA signature once again to load the most recent updates which include approval list updates from above
 	updatedSig, err := repo.GetCorporateSignature(ctx, projectID, companyID, &approved, &signed)
 	if err != nil || cclaSignature == nil {
@@ -4480,6 +4505,18 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	// Just grab and use the first one - need to figure out conflict resolution if more than one
 	return updatedSig, nil
+}
+
+type approvalTableUpdatesKey struct{}
+
+// deferApprovalTableUpdates makes UpdateApprovalList leave its approvals table writes to the returned function.
+func deferApprovalTableUpdates(ctx context.Context) (context.Context, func()) {
+	var updates []func()
+	return context.WithValue(ctx, approvalTableUpdatesKey{}, &updates), func() {
+		for _, update := range updates {
+			update()
+		}
+	}
 }
 
 func (repo *repository) updateApprovalTable(ctx context.Context, approvalList []string, criteria, signatureID, projectID, companyID, companyName string, add bool) {
