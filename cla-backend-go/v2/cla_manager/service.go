@@ -97,6 +97,7 @@ type service struct {
 // Service interface
 type Service interface {
 	CreateCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams, authUsername string) (*models.CompanyClaManager, *models.ErrorResponse)
+	ClaimInitialCLAManager(ctx context.Context, authUser *auth.User, companyID, projectSFID, claGroupID, authUsername, userEmail string) (*models.CompanyClaManager, *models.ErrorResponse)
 	DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse
 	InviteCompanyAdmin(ctx context.Context, contactAdmin bool, companyID string, projectID string, userEmail string, name string, contributor *v1User.User, pullRequestURL string) ([]*models.ClaManagerDesignee, error)
 	CreateCLAManagerDesignee(ctx context.Context, companyID string, projectID string, userEmail string) (*models.ClaManagerDesignee, error)
@@ -259,6 +260,82 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 	}
 
 	return claCompanyManager, nil
+}
+
+func (s *service) ClaimInitialCLAManager(ctx context.Context, authUser *auth.User, companyID, projectSFID, claGroupID, authUsername, userEmail string) (*models.CompanyClaManager, *models.ErrorResponse) {
+	f := logrus.Fields{
+		"functionName":   "cla_manager.service.ClaimInitialCLAManager",
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+		"companyID":      companyID,
+		"projectSFID":    projectSFID,
+		"claGroupID":     claGroupID,
+		"authUsername":   authUsername,
+	}
+
+	normalizedEmail := strings.TrimSpace(strings.ToLower(userEmail))
+	if normalizedEmail == "" {
+		msg := "caller email is required to claim the initial CLA manager role"
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	signed := true
+	approved := true
+	pageSize := int64(5)
+	sigModel, sigErr := s.signatureService.GetProjectCompanySignature(ctx, companyID, claGroupID, &signed, &approved, nil, &pageSize)
+	if sigErr != nil || sigModel == nil {
+		msg := fmt.Sprintf("no signed corporate CLA found for company %s and project %s", companyID, projectSFID)
+		log.WithFields(f).WithError(sigErr).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if len(sigModel.SignatureACL) > 0 {
+		msg := fmt.Sprintf("corporate CLA for project %s already has CLA managers", projectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: Forbidden}
+	}
+
+	userServiceClient := v2UserService.GetClient()
+	lfxUser, userErr := userServiceClient.SearchUsersByEmail(userEmail)
+	if userErr != nil || lfxUser == nil {
+		msg := fmt.Sprintf("User %s has no LF Login account. User can be added as CLA Manager after LF Login is created", userEmail)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if lfxUser.Username == "" {
+		msg := fmt.Sprintf("User %s needs to update account with username", userEmail)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(lfxUser.Username), strings.TrimSpace(authUsername)) {
+		msg := actingEmailMismatchMsg
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	firstName := strings.TrimSpace(lfxUser.FirstName)
+	lastName := strings.TrimSpace(lfxUser.LastName)
+	if firstName == "" {
+		firstName = lfxUser.Username
+	}
+	if lastName == "" {
+		lastName = lfxUser.Username
+	}
+
+	email := strfmt.Email(strings.TrimSpace(userEmail))
+	params := cla_manager.CreateCLAManagerParams{
+		CompanyID:   companyID,
+		ProjectSFID: projectSFID,
+		HTTPRequest: nil,
+		Body: models.ClaManagerUser{
+			FirstName: &firstName,
+			LastName:  &lastName,
+			UserEmail: &email,
+		},
+	}
+
+	return s.CreateCLAManager(ctx, authUser, claGroupID, params, authUsername)
 }
 
 func (s *service) DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse {

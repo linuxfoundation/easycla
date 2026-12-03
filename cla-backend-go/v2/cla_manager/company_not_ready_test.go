@@ -354,7 +354,7 @@ func TestDirectDesigneeHandlersRejectBlankEmail(t *testing.T) {
 				recorder := &directDesigneeEvents{}
 				svc.eventService = recorder
 				api := operations.NewEasyclaAPI(nil)
-				Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, nil)
+				Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, nil, disabledCallerVerifier{})
 				request := httptest.NewRequest(http.MethodPost, "/", nil)
 				authUser := &auth.User{UserName: notReadyRequester}
 				var response middleware.Responder
@@ -405,7 +405,7 @@ func TestDirectDesigneeHandlersMapDependencyFailures(t *testing.T) {
 			eventRecorder := &directDesigneeEvents{}
 			svc.eventService = eventRecorder
 			api := operations.NewEasyclaAPI(nil)
-			Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, &fakeEasyCLAUserRepo{})
+			Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, &fakeEasyCLAUserRepo{}, disabledCallerVerifier{})
 			request := httptest.NewRequest(http.MethodPost, "/", nil)
 			authUser := &auth.User{UserName: notReadyRequester, Email: testerEmail, ACL: auth.ACL{Admin: true, Allowed: true}}
 			reqID, claGroupID, fullName := testReqID, notReadyClaGroupID, notReadyRequester
@@ -702,7 +702,7 @@ func TestInviteCompanyAdminHandlerMapsUnknownOrganizationToNoAdmins(t *testing.T
 	setupNotReadyHTTP(t, transport)
 	svc := newNotReadyService(t)
 	api := operations.NewEasyclaAPI(nil)
-	Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, &fakeEasyCLAUserRepo{})
+	Configure(api, svc, svc.companyService, "", "", svc.projectCGRepo, &fakeEasyCLAUserRepo{}, disabledCallerVerifier{})
 	reqID, claGroupID := testReqID, notReadyClaGroupID
 	response := api.ClaManagerInviteCompanyAdminHandler.Handle(cla_manager.InviteCompanyAdminParams{
 		HTTPRequest: httptest.NewRequest(http.MethodPost, "/", nil), XREQUESTID: &reqID, UserID: "contributor",
