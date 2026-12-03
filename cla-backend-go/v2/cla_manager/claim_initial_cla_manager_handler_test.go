@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testClaimRequestID = "req-claim"
+
 type fakeClaimInitialService struct {
 	Service
 	manager      *models.CompanyClaManager
@@ -92,7 +94,7 @@ func TestClaimInitialCLAManagerHandlerTrustedCallerGate(t *testing.T) {
 	trusted := &claAuth.TrustedCaller{ClientID: "ss-client", Subject: "ss-client@clients", Trusted: true}
 	untrusted := &claAuth.TrustedCaller{ClientID: "other-client", Subject: "auth0|user", Trusted: false}
 	manager := &models.CompanyClaManager{LfUsername: testActingUsername}
-	username, email, reqID := testActingUsername, testActingEmail, "req-claim"
+	username, email, reqID := testActingUsername, testActingEmail, testClaimRequestID
 	validBody := cla_manager.ClaimInitialCLAManagerBody{
 		ActingUsername: ptrString(username),
 		ActingEmail:    ptrEmail(email),
@@ -237,7 +239,7 @@ func TestClaimInitialCLAManagerHandlerRejectsWhenVerifierDisabled(t *testing.T) 
 	pcgRepo := &fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}
 	Configure(api, service, &fakeV1CompanyService{company: company}, "", "", pcgRepo, nil, disabledCallerVerifier{})
 
-	username, email, reqID := testActingUsername, testActingEmail, "req-claim"
+	username, email, reqID := testActingUsername, testActingEmail, testClaimRequestID
 	params := cla_manager.ClaimInitialCLAManagerParams{
 		HTTPRequest: claimRequest("Bearer trusted"),
 		XREQUESTID:  &reqID,
