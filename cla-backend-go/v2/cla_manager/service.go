@@ -64,10 +64,6 @@ var (
 	ErrCLAManagerDesigneeConflict = errors.New("user already assigned cla-manager")
 	//ErrProjectSigned returns error if project already signed
 	ErrProjectSigned = errors.New("project already signed")
-	// ErrUnsignedCCLA when no signed corporate CLA exists for the project
-	ErrUnsignedCCLA = errors.New("ccla not signed")
-	// ErrHasCLAManagers when the signed CCLA already has managers on its ACL
-	ErrHasCLAManagers = errors.New("cla managers already exist")
 	//ErrClaGroupNotFound returns error if cla group not found
 	ErrClaGroupNotFound = errors.New("cla group not found")
 	//ErrClaGroupBadRequest returns error if cla group bad request
@@ -266,10 +262,6 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 	return claCompanyManager, nil
 }
 
-// ClaimInitialCLAManager adds the acting user as CLA Manager when the company has a signed corporate
-// CLA for the project and the signature ACL is empty. The handler admits only trusted Self Serve
-// callers and validates the acting user from the request body; this path does not require an
-// existing cla-manager ACS scope on the acting user.
 func (s *service) ClaimInitialCLAManager(ctx context.Context, authUser *auth.User, companyID, projectSFID, claGroupID, authUsername, userEmail string) (*models.CompanyClaManager, *models.ErrorResponse) {
 	f := logrus.Fields{
 		"functionName":   "cla_manager.service.ClaimInitialCLAManager",
@@ -313,6 +305,12 @@ func (s *service) ClaimInitialCLAManager(ctx context.Context, authUser *auth.Use
 
 	if lfxUser.Username == "" {
 		msg := fmt.Sprintf("User %s needs to update account with username", userEmail)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(lfxUser.Username), strings.TrimSpace(authUsername)) {
+		msg := "the acting user email does not belong to the acting LF username"
+		log.WithFields(f).Warn(msg)
 		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
 	}
 

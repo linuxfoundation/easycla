@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/LF-Engineering/lfx-kit/auth"
-	platformModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service/models"
 	v2UserService "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
+	platformModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service/models"
 )
 
 var resolveTrustedActingUser = resolveTrustedActingUserImpl
