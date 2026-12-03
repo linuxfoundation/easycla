@@ -98,6 +98,33 @@ func (st *State) Done(key string) bool {
 
 // Append writes one record durably (write, fsync, close); Last is updated only after success.
 // It is a no-op when the state file is not set.
+// landed follows the rewrites that completed after rec and moved its rows on: the Account they are on now.
+func (st *State) landed(rec StateRecord) string {
+	id, ts := rec.NewID, rec.TS
+	for range st.Last {
+		next, ok := st.Last[id]
+		if !ok || next.Key != "" || next.Step != StepDone || next.Status != statusOK || next.NewID == "" || next.TS <= ts {
+			break
+		}
+		id, ts = next.NewID, next.TS
+	}
+	return id
+}
+
+// returned reports a rewrite that completed after the one of key and brought rows back onto key.
+func (st *State) returned(key string) bool {
+	own, ok := st.Last[key]
+	if !ok {
+		return false
+	}
+	for _, rec := range st.Last {
+		if rec.Key == "" && rec.Step == StepDone && rec.Status == statusOK && rec.NewID == key && rec.TS > own.TS {
+			return true
+		}
+	}
+	return false
+}
+
 func (st *State) Append(rec StateRecord, now time.Time) error {
 	if st.path == "" {
 		return nil

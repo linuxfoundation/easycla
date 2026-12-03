@@ -201,6 +201,7 @@ Manual reasons: `empty_external_id`, `invalid_id_shape`, `mapping_ambiguous`, `m
 (ids landing on one Account use both forms — normalize the mapping/rows first; a decision does not lift it),
 `target_not_live` (member-service cannot read the `new_id`: GET answered 404 or 403, the Account was deleted or merged, or is not published yet — re-run, then fix the mapping row),
 `not_imported` (a `skip` decision of a reviewer, §4.1 — nothing to do), `skip_conflict` (the mapping target is the Account of a skipped id, or a skipped id whose rewrite already began — change the mapping row or drop the decision),
+`move_chain` (another rewrite of the plan lands on the Account this group is rewritten from — run that rewrite first, this one in the next run),
 `target_collision` (several old ids → one Account, or the Account already has EasyCLA rows, and no decision covers it — §4.1), `distinct_conflict`
 (a `distinct` decision spans two ids resolved to the same Account), `missing_website` / `shared_domain` (Apex path only, §4.2),
 `apex_match_needs_approval`, `apex_error`, `not_eligible` (the register POST answered 422: the Account is neither a company Account nor holds a membership — excluded, nothing to do);

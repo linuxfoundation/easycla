@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,4 +117,130 @@ func TestLiveAccountWithoutAnApprovedMoveRowIsRegistered(t *testing.T) {
 			require.Len(t, plan.Register, 1)
 		})
 	}
+}
+
+// runIngestAt plans and executes one run whose journal records carry the time at.
+func runIngestAt(t *testing.T, fx *fixture, opts Options, at time.Time) (Summary, error) {
+	t.Helper()
+	fx.out.Reset()
+	deps := fx.deps()
+	deps.Now = func() time.Time { return at }
+	plan, err := BuildPlan(context.Background(), deps, opts)
+	require.NoError(t, err)
+	return Execute(context.Background(), deps, opts, plan)
+}
+
+func moveFixture(company, external string) *fixture {
+	fx := newFixture()
+	fx.company(company, "Lambda", "", external, "cg-1")
+	fx.platform.sfAccounts[liveSFID] = true
+	fx.platform.sfAccounts[targetSFID] = true
+	fx.platform.orgs[liveSFID] = &Org{ID: liveSFID, Name: "Lambda"}
+	fx.platform.orgs[targetSFID] = &Org{ID: targetSFID, Name: "Lambda Labs Inc"}
+	return fx
+}
+
+// A move off the Account an earlier rewrite of the journal landed on: that rewrite's recheck follows the company
+// instead of failing, and re-keys its stragglers to where the company is now.
+func TestMoveAfterAnEarlierRewriteKeepsTheJournalUsable(t *testing.T) {
+	fx := moveFixture("c-x", lfID)
+	fx.platform.addGrant(lfID, "alice", "role-cla-manager", "")
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	opts.Mapping = writeMapping(t, dir, lfID+","+liveSFID+",matched,true")
+	sum, err := runIngestAt(t, fx, opts, start)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Equal(t, liveSFID, fx.companies.rows["c-x"].CompanyExternalID)
+
+	fx.events.sfidByEvent["late"] = lfID
+	opts.Mapping = writeMapping(t, dir, lfID+","+liveSFID+",matched,true", liveSFID+","+targetSFID+",move,true")
+	sum, err = runIngestAt(t, fx, opts, start.Add(24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-x"].CompanyExternalID)
+	assert.Len(t, mustListOrgGrants(t, fx, targetSFID), 1)
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
+	assert.Equal(t, targetSFID, fx.events.sfidByEvent["late"], "the straggler of the first id follows the company")
+	assert.Contains(t, fx.out.String(), "events recheck "+lfID+" -> "+targetSFID+": 1 listed, 1 re-keyed\n")
+
+	fx.events.sfidByEvent["later"] = lfID
+	sum, err = runIngestAt(t, fx, opts, start.Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.events.sfidByEvent["later"])
+	assert.Contains(t, fx.out.String(), "events recheck "+lfID+" -> "+targetSFID+": 1 listed, 1 re-keyed\n")
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
+}
+
+// A move cannot run in the plan that rewrites another group onto the Account it leaves: it waits for the next run
+// and then carries both companies.
+func TestMoveChainedBehindAnotherRewriteIsStopped(t *testing.T) {
+	fx := moveFixture("c-b", liveSFID)
+	fx.company("c-a", "Lambda Research", "", lfID, "cg-1")
+	fx.platform.addGrant(lfID, "alice", "role-cla-manager", "")
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite},
+		Mapping:   writeMapping(t, dir, lfID+","+liveSFID+",matched,true", liveSFID+","+targetSFID+",move,true"),
+		Decisions: writeDecisions(t, dir, "collapse,"+lfID+","+liveSFID+",michal,same legal entity")}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	plan, err := BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+	first, move := groupByKey(plan.Groups, lfID), groupByKey(plan.Groups, liveSFID)
+	require.NotNil(t, first)
+	require.NotNil(t, move)
+	assert.Equal(t, RouteRewrite, first.Route)
+	assert.Empty(t, first.ManualReason)
+	assert.Equal(t, RouteManual, move.Route)
+	assert.Equal(t, ReasonMoveChain, move.ManualReason)
+	require.Len(t, plan.Rewrite, 1)
+	assert.Equal(t, lfID, plan.Rewrite[0].OldID)
+
+	sum, err := runIngestAt(t, fx, opts, start)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Equal(t, 1, sum.Manual)
+	assert.Equal(t, liveSFID, fx.companies.rows["c-a"].CompanyExternalID)
+	assert.Equal(t, liveSFID, fx.companies.rows["c-b"].CompanyExternalID)
+	assert.Len(t, mustListOrgGrants(t, fx, liveSFID), 1)
+
+	sum, err = runIngestAt(t, fx, opts, start.Add(24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-a"].CompanyExternalID)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-b"].CompanyExternalID)
+	assert.Len(t, mustListOrgGrants(t, fx, targetSFID), 1, "the grants follow the rows")
+	assert.Empty(t, mustListOrgGrants(t, fx, liveSFID))
+}
+
+// A move can be taken back by a move the other way, and made again: the journal of the first move does not hide the Account.
+func TestMoveBackAndAgain(t *testing.T) {
+	fx := moveFixture("c-dup", liveSFID)
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	there, back := liveSFID+","+targetSFID+",move,true", targetSFID+","+liveSFID+",move,true"
+
+	for i, step := range []struct{ row, want string }{{there, targetSFID}, {back, liveSFID}, {there, targetSFID}} {
+		opts.Mapping = writeMapping(t, dir, step.row)
+		sum, err := runIngestAt(t, fx, opts, start.Add(time.Duration(i)*24*time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, 1, sum.Rewritten, "run %d", i)
+		assert.Zero(t, sum.Failed, "run %d", i)
+		assert.Equal(t, step.want, fx.companies.rows["c-dup"].CompanyExternalID, "run %d", i)
+		assert.NotContains(t, fx.out.String(), "FAILED events recheck", "run %d", i)
+	}
+
+	opts.Mapping = writeMapping(t, dir)
+	sum, err := runIngestAt(t, fx, opts, start.Add(72*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
 }

@@ -17,8 +17,9 @@ import (
 // one (their step 7b just ran and the inventory of a replayed group is stale). Nothing is journaled,
 // so the recheck repeats until it reports 0 listed. --ids and the tranche budget left after the
 // planned groups bound the selection; a recorded row that is gone or no longer carries the recorded
-// new id fails its recheck instead of re-keying events towards a stale destination. Returns the
-// number of failed rechecks.
+// new id fails its recheck instead of re-keying events towards a stale destination; a group that a
+// later completed rewrite moved on is checked against that Account, and one that this run moves on
+// is left to the next run. Returns the number of failed rechecks.
 func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	if r.deps.Events == nil || r.plan.state == nil || r.plan.inv == nil {
 		return 0
@@ -34,6 +35,10 @@ func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	var recs []StateRecord
 	for _, rec := range r.plan.state.Last {
 		if rec.Step != StepDone || rec.Status != statusOK || rec.Key != "" || rec.NewID == "" || rec.OldID == rec.NewID || planned[rec.OldID] {
+			continue
+		}
+		rec.NewID = r.plan.state.landed(rec)
+		if rec.OldID == rec.NewID || planned[rec.NewID] {
 			continue
 		}
 		if len(want) > 0 && !want[rec.OldID] && !want[rec.NewID] {
