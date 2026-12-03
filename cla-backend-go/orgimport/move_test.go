@@ -1,0 +1,119 @@
+// Copyright The Linux Foundation and each contributor to CommunityBridge.
+// SPDX-License-Identifier: MIT
+
+package orgimport
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseMappingMoveRows(t *testing.T) {
+	m, err := ParseMapping(strings.NewReader("old_id,new_id,action,approved\n" + liveSFID + "," + targetSFID + ",move,true\n" + deadSFID + "," + targetSFID + ",move,false\n" + lfID + "," + targetSFID2 + ",matched,true\n"))
+	require.NoError(t, err)
+	id, action, reason := m.Resolve(liveSFID)
+	assert.Equal(t, targetSFID, id)
+	assert.Equal(t, ActionMove, action)
+	assert.Empty(t, reason)
+	assert.True(t, m.Moves(liveSFID))
+	_, action, reason = m.Resolve(deadSFID)
+	assert.Equal(t, ActionMove, action)
+	assert.Equal(t, "mapping_not_approved", reason)
+	assert.False(t, m.Moves(deadSFID), "a move row that is not approved moves nothing")
+	assert.False(t, m.Moves(lfID), "a matched row is not a move")
+	assert.False(t, m.Moves("unknown"))
+	assert.False(t, (*Mapping)(nil).Moves(liveSFID))
+	assert.Equal(t, 2, m.Targets[targetSFID])
+
+	m, err = ParseMapping(strings.NewReader("old_id,new_id,action,approved\n" + liveSFID + "," + liveSFID[:15] + ",move,true\n"))
+	require.NoError(t, err)
+	_, _, reason = m.Resolve(liveSFID)
+	assert.Equal(t, ReasonMappingSameID, reason)
+	assert.False(t, m.Moves(liveSFID))
+
+	for _, bad := range []string{
+		"old_id,new_id,action,approved\n" + liveSFID + ",,move,true",
+		"old_id,new_id,action,approved\n" + liveSFID + ",not-an-sfid,move,true",
+	} {
+		_, err = ParseMapping(strings.NewReader(bad))
+		assert.Error(t, err, bad)
+	}
+}
+
+// An approved move row rewrites a company off an Account that is live in Salesforce.
+func TestLiveAccountWithApprovedMoveRowIsRewritten(t *testing.T) {
+	fx := newFixture()
+	fx.company("c-dup", "Lambda", "", liveSFID, "cg-1")
+	fx.platform.sfAccounts[liveSFID] = true
+	fx.platform.sfAccounts[targetSFID] = true
+	fx.platform.orgs[liveSFID] = &Org{ID: liveSFID, Name: "Lambda", Website: "https://lambda.example"}
+	fx.platform.orgs[targetSFID] = &Org{ID: targetSFID, Name: "Lambda Labs Inc"}
+	fx.platform.addGrant(liveSFID, "alice", "role-cla-manager", "")
+	dir := t.TempDir()
+	mapping := writeMapping(t, dir, liveSFID+","+targetSFID+",move,true")
+	opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+
+	plan, err := BuildPlan(context.Background(), fx.deps(), opts)
+	require.NoError(t, err)
+	g := groupByKey(plan.Groups, liveSFID)
+	require.NotNil(t, g)
+	assert.Equal(t, LiveLive, g.Live)
+	assert.Equal(t, RouteRewrite, g.Route)
+	assert.Equal(t, targetSFID, g.NewID)
+	assert.Equal(t, ActionMove, g.Action)
+	assert.Empty(t, g.ManualReason)
+	require.Len(t, plan.Rewrite, 1)
+	assert.Empty(t, plan.Register)
+
+	sum, err := Execute(context.Background(), fx.deps(), opts, plan)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Registered)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, []string{"c-dup:" + liveSFID + "->" + targetSFID}, fx.companies.updates)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-dup"].CompanyExternalID)
+	assert.Equal(t, liveSFID, fx.companies.rows["c-dup"].PreviousCompanyExternalID)
+	assert.Len(t, mustListOrgGrants(t, fx, targetSFID), 1)
+	assert.Empty(t, mustListOrgGrants(t, fx, liveSFID))
+	assert.Equal(t, []string{targetSFID}, fx.platform.registered, "the old id is not registered again")
+}
+
+// Only an approved move row takes a company off a live Account: every other row leaves it on the register route.
+func TestLiveAccountWithoutAnApprovedMoveRowIsRegistered(t *testing.T) {
+	for name, row := range map[string]string{
+		"matched row":               liveSFID + "," + targetSFID + ",matched,true",
+		"created row":               liveSFID + "," + targetSFID + ",created,true",
+		"move row, not approved":    liveSFID + "," + targetSFID + ",move,false",
+		"move row onto itself":      liveSFID + "," + liveSFID[:15] + ",move,true",
+		"row of another old id":     deadSFID + "," + targetSFID + ",move,true",
+		"no mapping row for the id": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture()
+			fx.company("c-live", "Live Corp", "", liveSFID, "cg-1")
+			fx.platform.sfAccounts[liveSFID] = true
+			fx.platform.sfAccounts[targetSFID] = true
+			var rows []string
+			if row != "" {
+				rows = append(rows, row)
+			}
+			mapping := writeMapping(t, t.TempDir(), rows...)
+
+			plan, err := BuildPlan(context.Background(), fx.deps(), Options{Mapping: mapping})
+			require.NoError(t, err)
+			g := groupByKey(plan.Groups, liveSFID)
+			require.NotNil(t, g)
+			assert.Equal(t, LiveLive, g.Live)
+			assert.Equal(t, RouteRegister, g.Route)
+			assert.Empty(t, g.NewID)
+			assert.Empty(t, g.ManualReason)
+			assert.Empty(t, plan.Rewrite)
+			require.Len(t, plan.Register, 1)
+		})
+	}
+}

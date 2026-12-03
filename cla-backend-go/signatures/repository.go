@@ -3859,15 +3859,25 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 	expressionAttributeValues := map[string]*dynamodb.AttributeValue{}
 	haveAdditions := false
 	updateExpression := ""
-	// the approvals table follows the signature write: at once for a removed column, else after the final update
+	// the approvals table follows the signature write: at once for a removed column, else after the final update;
+	// a caller that asked through deferApprovalTableUpdates runs these writes itself
 	var approvalTableUpdates []func()
+	runApprovalTableUpdates := func(updates ...func()) {
+		if deferred, ok := ctx.Value(approvalTableUpdatesKey{}).(*[]func()); ok {
+			*deferred = append(*deferred, updates...)
+			return
+		}
+		for _, update := range updates {
+			update()
+		}
+	}
 	updateApprovalTableAfterWrite := func(attrList *dynamodb.AttributeValue, approvalList []string, criteria string, add bool) {
 		companyName := cclaSignature.SignatureReferenceName
 		update := func() {
 			repo.updateApprovalTable(ctx, approvalList, criteria, signatureID, projectID, companyID, companyName, add)
 		}
 		if attrList == nil || attrList.L == nil {
-			update()
+			runApprovalTableUpdates(update)
 			return
 		}
 		approvalTableUpdates = append(approvalTableUpdates, update)
@@ -4483,9 +4493,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		return nil, updateErr
 	}
 
-	for _, update := range approvalTableUpdates {
-		update()
-	}
+	runApprovalTableUpdates(approvalTableUpdates...)
 
 	// Query the CCLA signature once again to load the most recent updates which include approval list updates from above
 	updatedSig, err := repo.GetCorporateSignature(ctx, projectID, companyID, &approved, &signed)
@@ -4497,6 +4505,18 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	// Just grab and use the first one - need to figure out conflict resolution if more than one
 	return updatedSig, nil
+}
+
+type approvalTableUpdatesKey struct{}
+
+// deferApprovalTableUpdates makes UpdateApprovalList leave its approvals table writes to the returned function.
+func deferApprovalTableUpdates(ctx context.Context) (context.Context, func()) {
+	var updates []func()
+	return context.WithValue(ctx, approvalTableUpdatesKey{}, &updates), func() {
+		for _, update := range updates {
+			update()
+		}
+	}
 }
 
 func (repo *repository) updateApprovalTable(ctx context.Context, approvalList []string, criteria, signatureID, projectID, companyID, companyName string, add bool) {

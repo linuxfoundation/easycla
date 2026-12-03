@@ -15,7 +15,7 @@ For every EasyCLA company with an **active CCLA** (`signature_type=ccla`, `signa
 | Route | When | What happens (apply mode) |
 |---|---|---|
 | `register` | `company_external_id` is a live Salesforce account id (`001…`, 15/18 chars) | `POST /b2b_orgs {"sfid": id}` on the LFX v2 member-service (idempotent) |
-| `rewrite` | id is `lf…` (legacy console) or a dead `001…` account | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy the EasyCLA role grants old→new (see the safety rules), rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
+| `rewrite` | id is `lf…` (legacy console), a dead `001…` account, or a live `001…` account with an approved `move` mapping row | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy the EasyCLA role grants old→new (see the safety rules), rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
 | `manual` | empty/invalid id, ambiguous/unapproved mapping, collision on the target Account without a decision (§4.1), no/shared website on the Apex path | nothing; listed with `manual_reason` and a suggested action |
 
 A **group** is every company row sharing one `company_external_id` (signing entities of one organization); it is
@@ -244,7 +244,9 @@ lf000000000000000001,,ambiguous,false
 
 - `action`: `matched` (existing account found by domain/name — **requires `approved=true`**, a human checked it), `created` (new account created for this org, accepted as is), `ambiguous` (several candidates — stays manual),
   `create` (**requires `approved=true`** and an empty `new_id`: the apply creates the Account through the member-service find-or-create of the
-  company create flow, with the organization's name and website; an Account that already matches the website stops the group for review).
+  company create flow, with the organization's name and website; an Account that already matches the website stops the group for review),
+  `move` (**requires `approved=true`**: rewrites the id onto `new_id` even when its own Account is live in Salesforce — for a duplicate
+  Account that is merged or deleted afterwards; no other row takes a company off a live Account, it stays on the `register` route).
 - `new_id` must be a 15/18-char alphanumeric Salesforce id (`ambiguous` and `create` rows leave it empty); `new_id == old_id` is refused (`mapping_same_id`).
 - Ids are compared **per Account**: the 15-char id and its 18-char form (first 15 chars + checksum) name the same target, so co-targeting
   mappings and rows already carrying the other form collide the same way; a source group whose Account appears in the inventory in both
@@ -252,7 +254,7 @@ lf000000000000000001,,ambiguous,false
   is `target_forms_differ` (manual; no decision lifts it). Journal keys, CAS values and `old_id` stay the exact stored value.
 - One row per `old_id`; two old ids pointing to the same `new_id` (or a `new_id` some EasyCLA row already carries) → `target_collision` until a
   `collapse` decision covers them (§4.1); `distinct` decisions cannot share an Account.
-- Loader errors are fatal and name the line: `missing column`, `expected N columns`, `approved must be true|false`, `empty old_id`, `duplicate old_id`, `new_id … is not a Salesforce account id`, `action must be matched|created|ambiguous`.
+- Loader errors are fatal and name the line: `missing column`, `expected N columns`, `approved must be true|false`, `empty old_id`, `duplicate old_id`, `new_id … is not a Salesforce account id`, `action must be matched|created|ambiguous|create|move`.
 - Rows with an empty or malformed `company_external_id` (`empty_external_id` / `invalid_id_shape` in `unresolvable.csv`, `manual_actions.csv`)
   have no organization id to key on, so `old_id` is the row's **`company_id`** instead (`<company_id>,001…,matched,true`). Such a row is a
   group of its own — blank or garbage values are never grouped —, the write is conditional on that one row still carrying its current value

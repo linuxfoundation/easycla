@@ -252,9 +252,12 @@ func classify(ctx context.Context, deps Deps, g *Group, mapping *Mapping, shared
 		g.Live, liveErr = liveness(ctx, deps, g.OldID)
 		switch g.Live {
 		case LiveLive:
-			g.Route = RouteRegister
-			lookupOrg(ctx, deps, g)
-			return
+			if !mapping.Moves(g.OldID) {
+				g.Route = RouteRegister
+				lookupOrg(ctx, deps, g)
+				return
+			}
+			g.Route = RouteRewrite
 		case LiveUnverified:
 			g.Route, g.ManualReason = RouteRegister, ReasonCRMUnverified
 			lookupOrg(ctx, deps, g)

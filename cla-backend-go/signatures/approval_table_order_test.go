@@ -5,6 +5,7 @@ package signatures
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/golang/mock/gomock"
@@ -120,4 +121,49 @@ func TestUpdateApprovalListRemovedColumnWritesTheApprovalsTableAtOnce(t *testing
 	assert.Equal(t, removedGroupURL, approvalTable.added[0].ApprovalName)
 	assert.False(t, approvalTable.added[0].Active)
 	assert.Equal(t, []interface{}{nil}, approvalTable.seen)
+}
+
+// countingApprovalRepo records how many events and e-mails exist at every approvals table write
+type countingApprovalRepo struct {
+	fakeApprovalRepo
+	events     *int64
+	emails     *recordingEmailSender
+	seenEvents []int64
+	seenEmails []int
+}
+
+func (r *countingApprovalRepo) AddApprovalList(approvalItem approvals.ApprovalItem) error {
+	r.seenEvents = append(r.seenEvents, atomic.LoadInt64(r.events))
+	r.emails.mu.Lock()
+	r.seenEmails = append(r.seenEmails, len(r.emails.recipients))
+	r.emails.mu.Unlock()
+	return r.fakeApprovalRepo.AddApprovalList(approvalItem)
+}
+
+// lfx-self-serve#5526: through the service the approvals table rows are written last, after the events and the e-mails
+func TestUpdateApprovalListServiceWritesTheApprovalsTableLast(t *testing.T) {
+	for name, params := range map[string]*models.ApprovalList{
+		"final update":   {AddEmailApprovalList: []string{"new@acme.test"}},
+		"removed column": {RemoveEmailApprovalList: []string{"keep@acme.test"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newReaddHarness(t, []map[string]interface{}{readdCCLA{emails: []string{"keep@acme.test"}}.item()})
+			approvalTable := &countingApprovalRepo{events: h.events, emails: h.emails}
+			repo := h.repo
+			repo.approvalRepo = approvalTable
+			h.svc.repo = repo
+
+			_, err := h.call(params)
+			require.NoError(t, err)
+
+			events := atomic.LoadInt64(h.events)
+			h.emails.mu.Lock()
+			emails := len(h.emails.recipients)
+			h.emails.mu.Unlock()
+			require.Positive(t, events+int64(emails), "the update produced events or e-mails")
+			require.Len(t, approvalTable.added, 1)
+			assert.Equal(t, []int64{events}, approvalTable.seenEvents)
+			assert.Equal(t, []int{emails}, approvalTable.seenEmails)
+		})
+	}
 }
