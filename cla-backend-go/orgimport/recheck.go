@@ -19,7 +19,9 @@ import (
 // planned groups bound the selection; a recorded row that is gone or no longer carries the recorded
 // new id fails its recheck instead of re-keying events towards a stale destination; a group that a
 // later completed rewrite moved on is checked against that Account, and one that a rewrite planned
-// in this run moves on is left to the next run (the inventory does not show a replayed move). Returns the number of failed rechecks.
+// in this run moves on is left to the next run (the inventory does not show a replayed move). A
+// record whose old Account carries company rows again, or receives them in this run, is left out:
+// the events listed there belong to the rows that are on it now. Returns the number of failed rechecks.
 func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	if r.deps.Events == nil || r.plan.state == nil || r.plan.inv == nil {
 		return 0
@@ -28,9 +30,10 @@ func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	for _, id := range r.opts.IDs {
 		want[strings.TrimSpace(id)] = true
 	}
-	planned := map[string]bool{}
+	planned, arriving := map[string]bool{}, map[string]bool{}
 	for _, g := range r.plan.Rewrite {
 		planned[g.Key] = true
+		arriving[accountKey(g.NewID)] = true
 	}
 	var recs []StateRecord
 	for _, rec := range r.plan.state.Last {
@@ -44,6 +47,10 @@ func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 		}
 		rec.NewID = trail[len(trail)-1]
 		if moving || rec.OldID == rec.NewID {
+			continue
+		}
+		if r.occupied(rec.OldID) || arriving[accountKey(rec.OldID)] {
+			fmt.Fprintf(r.deps.Out, "events recheck %s -> %s: left out, EasyCLA rows are on its old Account again\n", rec.OldID, rec.NewID)
 			continue
 		}
 		if len(want) > 0 && !want[rec.OldID] && !want[rec.NewID] {
@@ -83,6 +90,19 @@ func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	fmt.Fprintf(r.deps.Out, "events recheck: %d previously completed group(s) checked, %d event(s) listed, %d re-keyed, %d failed, %d skipped (tranche budget)\n",
 		checked, listed, rekeyed, failed, skipped)
 	return failed
+}
+
+// occupied reports company rows on the Account of id: the rows of a completed rewrite left it, so they are others.
+func (r *runner) occupied(id string) bool {
+	if !IsSFID(id) {
+		return false
+	}
+	for _, row := range r.plan.inv.ByAccount[accountKey(id)] {
+		if accountKey(row.ExternalID) == accountKey(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // doneGroup rebuilds a completed group from its journal record and the current inventory.

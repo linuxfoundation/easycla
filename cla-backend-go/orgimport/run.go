@@ -76,7 +76,7 @@ func BuildPlan(ctx context.Context, deps Deps, opts Options) (*Plan, error) {
 		if g.Err != nil || g.Route == RouteManual || g.Pending() {
 			continue
 		}
-		if !routes[g.Route] || (g.Route == RouteRewrite && state.Done(g.Key) && !state.returned(g.Key)) {
+		if !routes[g.Route] || (g.Route == RouteRewrite && state.Done(g.Key) && g.Live != LiveLive && !state.returned(g.Key)) {
 			plan.Skipped++
 			continue
 		}

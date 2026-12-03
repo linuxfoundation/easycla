@@ -227,6 +227,9 @@ and a writer that read the company row before `rewrite_rows` may still add event
 (`events recheck old -> new: N listed, M re-keyed`; dry run lists only). It runs with the `rewrite` route only, honours `--ids` and the tranche
 budget left after the planned groups (skipped rechecks are counted; groups rewritten by this run are rechecked from the next run on), is never
 journaled (so it repeats every run) and fails — instead of re-keying — a group whose recorded rows are gone or no longer carry the recorded new id.
+After a `move` the recheck follows the journal: a group that a later completed rewrite moved on is rechecked against the Account its companies
+are on now, a group that a rewrite planned in this run moves on waits for the next run, and a group whose old Account carries company
+rows again (or receives them in this run) is `left out` — the events listed there belong to the rows that are on it now.
 A failing step stops that group (state records it), the run continues with the next group and exits 1 with `FAILED …` lines.
 
 Expected runtime: register = seconds per group; rewrite = the org-service wait (new Salesforce accounts take up to ~40 minutes to appear;

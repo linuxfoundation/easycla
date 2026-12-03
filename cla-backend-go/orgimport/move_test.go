@@ -275,3 +275,117 @@ func TestMoveBackAndAgain(t *testing.T) {
 	assert.Zero(t, sum.Failed)
 	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
 }
+
+// The Account a move left can get new rows later: the recheck of the move does not carry their events along.
+func TestRecheckLeavesANewOccupantOfTheMovedAccountAlone(t *testing.T) {
+	fx := moveFixture("c-1", liveSFID)
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	leftOut := "events recheck " + liveSFID + " -> " + targetSFID + ": left out, EasyCLA rows are on its old Account again\n"
+
+	opts.Mapping = writeMapping(t, dir, liveSFID+","+targetSFID+",move,true")
+	sum, err := runIngestAt(t, fx, opts, start)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+
+	fx.company("c-2", "Lambda Research", "", lfID, "cg-1")
+	fx.events.sfidByEvent["e-c2"] = lfID
+	opts.Mapping = writeMapping(t, dir, lfID+","+liveSFID+",matched,true")
+	sum, err = runIngestAt(t, fx, opts, start.Add(24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, liveSFID, fx.companies.rows["c-2"].CompanyExternalID)
+	assert.Equal(t, liveSFID, fx.events.sfidByEvent["e-c2"], "the events of the rows that arrive in this run stay with them")
+	assert.Contains(t, fx.out.String(), leftOut)
+
+	fx.events.sfidByEvent["e-c2-later"] = liveSFID
+	sum, err = runIngestAt(t, fx, opts, start.Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, liveSFID, fx.events.sfidByEvent["e-c2"])
+	assert.Equal(t, liveSFID, fx.events.sfidByEvent["e-c2-later"])
+	assert.Equal(t, targetSFID, fx.companies.rows["c-1"].CompanyExternalID)
+	assert.Contains(t, fx.out.String(), leftOut)
+}
+
+// A second move off the same Account, of other companies, does not hide where the first one took its companies.
+func TestSecondMoveOffAnAccountKeepsTheEarlierRewriteUsable(t *testing.T) {
+	fx := moveFixture("c-1", lfID)
+	fx.platform.sfAccounts[targetSFID2] = true
+	fx.platform.orgs[targetSFID2] = &Org{ID: targetSFID2, Name: "Lambda Research"}
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	for i, row := range []string{lfID + "," + liveSFID + ",matched,true", liveSFID + "," + targetSFID + ",move,true"} {
+		opts.Mapping = writeMapping(t, dir, row)
+		sum, err := runIngestAt(t, fx, opts, start.Add(time.Duration(i)*24*time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, 1, sum.Rewritten, "run %d", i)
+	}
+	require.Equal(t, targetSFID, fx.companies.rows["c-1"].CompanyExternalID)
+
+	fx.company("c-3", "Lambda Research", "", liveSFID, "cg-1")
+	opts.Mapping = writeMapping(t, dir, liveSFID+","+targetSFID2+",move,true")
+	sum, err := runIngestAt(t, fx, opts, start.Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten, "the earlier move off this Account does not hide its new rows")
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID2, fx.companies.rows["c-3"].CompanyExternalID)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-1"].CompanyExternalID)
+
+	fx.events.sfidByEvent["late"] = lfID
+	sum, err = runIngestAt(t, fx, opts, start.Add(72*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Failed)
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
+	assert.Equal(t, targetSFID, fx.events.sfidByEvent["late"], "the stragglers of the first id follow their own company")
+}
+
+// Rows without an active CCLA form no group, and still keep their events on the Account a move left.
+func TestRecheckLeavesRowsWithoutAnActiveCCLAOnTheMovedAccountAlone(t *testing.T) {
+	fx := moveFixture("c-1", liveSFID)
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite},
+		Mapping: writeMapping(t, dir, liveSFID+","+targetSFID+",move,true")}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	sum, err := runIngestAt(t, fx, opts, start)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+
+	fx.company("c-4", "No Agreement Yet", "", liveSFID)
+	fx.events.sfidByEvent["e-c4"] = liveSFID
+	opts.Mapping = writeMapping(t, dir)
+	sum, err = runIngestAt(t, fx, opts, start.Add(24*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, liveSFID, fx.events.sfidByEvent["e-c4"])
+	assert.Contains(t, fx.out.String(), "events recheck "+liveSFID+" -> "+targetSFID+": left out, EasyCLA rows are on its old Account again\n")
+}
+
+// Rows that a move brought back onto an Account are not hidden by its older record when that Account dies later.
+func TestRowsMovedBackOntoAnAccountThatDiesAreRewrittenAgain(t *testing.T) {
+	fx := moveFixture("c-dup", liveSFID)
+	dir := t.TempDir()
+	opts := Options{Stage: "dev", Apply: true, State: filepath.Join(dir, "state.jsonl"), Routes: []Route{RouteRewrite}}
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+
+	for i, row := range []string{liveSFID + "," + targetSFID + ",move,true", targetSFID + "," + liveSFID + ",move,true"} {
+		opts.Mapping = writeMapping(t, dir, row)
+		sum, err := runIngestAt(t, fx, opts, start.Add(time.Duration(i)*24*time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, 1, sum.Rewritten, "run %d", i)
+	}
+	require.Equal(t, liveSFID, fx.companies.rows["c-dup"].CompanyExternalID)
+
+	delete(fx.platform.sfAccounts, liveSFID)
+	opts.Mapping = writeMapping(t, dir, liveSFID+","+targetSFID+",matched,true")
+	sum, err := runIngestAt(t, fx, opts, start.Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-dup"].CompanyExternalID)
+}

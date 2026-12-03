@@ -41,6 +41,7 @@ func (rec StateRecord) key() string {
 type State struct {
 	path string
 	Last map[string]StateRecord
+	done []StateRecord
 }
 
 // LoadState reads the state file (a missing file is an empty state).
@@ -73,7 +74,7 @@ func LoadState(path string) (*State, error) {
 		if rec.key() == "" {
 			return nil, fmt.Errorf("state line %d: empty old_id", line)
 		}
-		st.Last[rec.key()] = rec
+		st.keep(rec)
 	}
 	return st, sc.Err()
 }
@@ -97,17 +98,22 @@ func (st *State) Done(key string) bool {
 }
 
 // trail lists the Accounts the rows of rec were on since: its new id, then that of every rewrite that completed
-// later and moved them on; the last one is where they are now.
+// later and moved these companies on; the last one is where they are now.
 func (st *State) trail(rec StateRecord) []string {
 	ids, ts := []string{rec.NewID}, rec.TS
-	for range st.Last {
-		next, ok := st.Last[ids[len(ids)-1]]
-		if !ok || next.Key != "" || next.Step != StepDone || next.Status != statusOK || next.NewID == "" || next.TS <= ts {
-			break
+	for {
+		var next *StateRecord
+		for i := range st.done {
+			if d := &st.done[i]; d.OldID == ids[len(ids)-1] && d.TS > ts && covers(d.CompanyIDs, rec.CompanyIDs) {
+				next = d
+				break
+			}
+		}
+		if next == nil {
+			return ids
 		}
 		ids, ts = append(ids, next.NewID), next.TS
 	}
-	return ids
 }
 
 // returned reports a rewrite that completed after the one of key and brought rows back onto key.
@@ -116,12 +122,33 @@ func (st *State) returned(key string) bool {
 	if !ok {
 		return false
 	}
-	for _, rec := range st.Last {
-		if rec.Key == "" && rec.Step == StepDone && rec.Status == statusOK && rec.NewID == key && rec.TS > own.TS {
+	for _, rec := range st.done {
+		if rec.NewID == key && rec.TS > own.TS {
 			return true
 		}
 	}
 	return false
+}
+
+func covers(all, some []string) bool {
+	have := map[string]bool{}
+	for _, id := range all {
+		have[id] = true
+	}
+	for _, id := range some {
+		if !have[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// keep records rec; a completed group rewrite also goes to the history trail reads.
+func (st *State) keep(rec StateRecord) {
+	st.Last[rec.key()] = rec
+	if rec.Key == "" && rec.Step == StepDone && rec.Status == statusOK && rec.NewID != "" {
+		st.done = append(st.done, rec)
+	}
 }
 
 // Append writes one record durably (write, fsync, close); Last is updated only after success.
@@ -150,7 +177,7 @@ func (st *State) Append(rec StateRecord, now time.Time) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	st.Last[rec.key()] = rec
+	st.keep(rec)
 	return nil
 }
 
