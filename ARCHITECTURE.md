@@ -23,7 +23,7 @@ M3 continues in two follow-on releases, M3.2 and M3.3. **M4 is in product design
 |---|---|---|---|
 | [M1](specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Live in production** | — |
 | [M2](specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions; hands off to the Contributor Console | **Live in production** | — |
-| [M3](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens, being renamed Company lens) | **Live in production** since 2026-10-19. M3.2 (create a company from the lens, [lfx-self-serve#3797](https://github.com/linuxfoundation/lfx-self-serve/issues/3797)) is live since 2026-11-18; M3.3 (import the remaining companies and retire the Console, [lfx-self-serve#5633](https://github.com/linuxfoundation/lfx-self-serve/issues/5633)) is in progress | Corporate CLA Console **+ its GraphQL BFF**, with M3.3 |
+| [M3](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens, being renamed Company lens) | **Live in production** since 2026-10-19. M3.2 (create a company from the lens, [lfx-self-serve#3797](https://github.com/linuxfoundation/lfx-self-serve/issues/3797)) is live since 2026-11-18; M3.3 (import the remaining companies and stop linking to the Console, [lfx-self-serve#5633](https://github.com/linuxfoundation/lfx-self-serve/issues/5633)) is in progress | Corporate CLA Console **+ its GraphQL BFF**, after M3.3 ([lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264)) |
 
 ---
 
@@ -38,7 +38,7 @@ flowchart TB
     subgraph clients["Clients"]
         SS["LFX Self Serve<br/>Me lens: M1–M2 · Org lens: M3"]
         CTC["Contributor Console<br/>(runs the signing ceremony)"]
-        CCC["Corporate CLA Console + GraphQL BFF<br/>(retires with M3.3)"]
+        CCC["Corporate CLA Console + GraphQL BFF<br/>(retires after M3.3)"]
         PCC["PCC EasyCLA module<br/>(unchanged until M4)"]
     end
     GW["lfx-gateway (Traefik)<br/>JWT signature + issuer · ACS authorization (OPA) · injects X-ACL"]
@@ -151,7 +151,7 @@ dropped in favour of EasyCLA calling the auth-service NATS RPC directly.
 
 ## 3. Cross-component contracts
 
-### SS → EasyCLA (`/cla-service/v3|v4` through lfx-gateway)
+### SS → EasyCLA (`/cla-service/v4` through lfx-gateway)
 
 All integration goes through **one SS server-side `cla` module**, so an M5 re-platform has a single adapter
 to rework. Through **M1–M2** the only raw EasyCLA user ID reaching the browser is in `prepare-sign`'s
@@ -205,7 +205,7 @@ hold through M3.
   (`my-clas-enabled`, `my-clas-m2-enabled`, `org-lens-cla-m3-enabled`) were removed on 2026-11-06
   ([lfx-self-serve#5231](https://github.com/linuxfoundation/lfx-self-serve/issues/5231)), so **no flag rollback remains**: reverting a lens now means a Self Serve release. No
   milestone through M3 writes data a rollback would strand. The SSM PR-check redirect base was never used as
-  a lever (**M2 deliberately left it unchanged**). **Retiring the Corporate Console (M3.3) is not
+  a lever (**M2 deliberately left it unchanged**). **Taking the Corporate Console out of the flows (M3.3) is not
   flag-reversible**: it changes routing and entry points (email, designee links). Email links and the
   Contributor Console hand-off switch per company: to the lens when the company sits on a live Salesforce
   Account, to the Console otherwise.
