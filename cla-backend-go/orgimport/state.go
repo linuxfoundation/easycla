@@ -96,19 +96,18 @@ func (st *State) Done(key string) bool {
 	return ok && rec.Step == StepDone && rec.Status == statusOK
 }
 
-// Append writes one record durably (write, fsync, close); Last is updated only after success.
-// It is a no-op when the state file is not set.
-// landed follows the rewrites that completed after rec and moved its rows on: the Account they are on now.
-func (st *State) landed(rec StateRecord) string {
-	id, ts := rec.NewID, rec.TS
+// trail lists the Accounts the rows of rec were on since: its new id, then that of every rewrite that completed
+// later and moved them on; the last one is where they are now.
+func (st *State) trail(rec StateRecord) []string {
+	ids, ts := []string{rec.NewID}, rec.TS
 	for range st.Last {
-		next, ok := st.Last[id]
+		next, ok := st.Last[ids[len(ids)-1]]
 		if !ok || next.Key != "" || next.Step != StepDone || next.Status != statusOK || next.NewID == "" || next.TS <= ts {
 			break
 		}
-		id, ts = next.NewID, next.TS
+		ids, ts = append(ids, next.NewID), next.TS
 	}
-	return id
+	return ids
 }
 
 // returned reports a rewrite that completed after the one of key and brought rows back onto key.
@@ -125,6 +124,8 @@ func (st *State) returned(key string) bool {
 	return false
 }
 
+// Append writes one record durably (write, fsync, close); Last is updated only after success.
+// It is a no-op when the state file is not set.
 func (st *State) Append(rec StateRecord, now time.Time) error {
 	if st.path == "" {
 		return nil

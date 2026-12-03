@@ -164,16 +164,47 @@ func TestMoveAfterAnEarlierRewriteKeepsTheJournalUsable(t *testing.T) {
 	assert.Equal(t, targetSFID, fx.companies.rows["c-x"].CompanyExternalID)
 	assert.Len(t, mustListOrgGrants(t, fx, targetSFID), 1)
 	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
-	assert.Equal(t, targetSFID, fx.events.sfidByEvent["late"], "the straggler of the first id follows the company")
-	assert.Contains(t, fx.out.String(), "events recheck "+lfID+" -> "+targetSFID+": 1 listed, 1 re-keyed\n")
+	assert.Equal(t, lfID, fx.events.sfidByEvent["late"], "the run that moves the company on leaves the earlier rewrite to the next run")
 
 	fx.events.sfidByEvent["later"] = lfID
 	sum, err = runIngestAt(t, fx, opts, start.Add(48*time.Hour))
 	require.NoError(t, err)
 	assert.Zero(t, sum.Rewritten)
 	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.events.sfidByEvent["late"], "the stragglers of the first id follow the company")
 	assert.Equal(t, targetSFID, fx.events.sfidByEvent["later"])
-	assert.Contains(t, fx.out.String(), "events recheck "+lfID+" -> "+targetSFID+": 1 listed, 1 re-keyed\n")
+	assert.Contains(t, fx.out.String(), "events recheck "+lfID+" -> "+targetSFID+": 2 listed, 2 re-keyed\n")
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
+}
+
+// A move that was interrupted before its rows were rewritten is resumed from the journal: the earlier rewrite that
+// landed on its Account is not re-checked against the stale inventory of that run.
+func TestResumedMoveAfterAnEarlierRewriteDoesNotFailItsRecheck(t *testing.T) {
+	fx := moveFixture("c-x", liveSFID)
+	fx.platform.addGrant(liveSFID, "alice", "role-cla-manager", "")
+	fx.events.sfidByEvent["late"] = lfID
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.jsonl")
+	start := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	st, err := LoadState(statePath)
+	require.NoError(t, err)
+	require.NoError(t, st.Append(StateRecord{OldID: lfID, NewID: liveSFID, CompanyIDs: []string{"c-x"}, Step: StepDone, Status: statusOK}, start))
+	require.NoError(t, st.Append(StateRecord{OldID: liveSFID, NewID: targetSFID, CompanyIDs: []string{"c-x"}, Step: StepGrants, Status: statusOK}, start.Add(24*time.Hour)))
+	opts := Options{Stage: "dev", Apply: true, State: statePath, Routes: []Route{RouteRewrite},
+		Mapping: writeMapping(t, dir, lfID+","+liveSFID+",matched,true", liveSFID+","+targetSFID+",move,true")}
+
+	sum, err := runIngestAt(t, fx, opts, start.Add(25*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.companies.rows["c-x"].CompanyExternalID)
+	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
+	assert.Equal(t, lfID, fx.events.sfidByEvent["late"])
+
+	sum, err = runIngestAt(t, fx, opts, start.Add(48*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, sum.Failed)
+	assert.Equal(t, targetSFID, fx.events.sfidByEvent["late"])
 	assert.NotContains(t, fx.out.String(), "FAILED events recheck")
 }
 

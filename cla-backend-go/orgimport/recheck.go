@@ -18,8 +18,8 @@ import (
 // so the recheck repeats until it reports 0 listed. --ids and the tranche budget left after the
 // planned groups bound the selection; a recorded row that is gone or no longer carries the recorded
 // new id fails its recheck instead of re-keying events towards a stale destination; a group that a
-// later completed rewrite moved on is checked against that Account, and one that this run moves on
-// is left to the next run. Returns the number of failed rechecks.
+// later completed rewrite moved on is checked against that Account, and one that a rewrite planned
+// in this run moves on is left to the next run (the inventory does not show a replayed move). Returns the number of failed rechecks.
 func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 	if r.deps.Events == nil || r.plan.state == nil || r.plan.inv == nil {
 		return 0
@@ -37,8 +37,13 @@ func (r *runner) recheckEvents(ctx context.Context, budget int) int {
 		if rec.Step != StepDone || rec.Status != statusOK || rec.Key != "" || rec.NewID == "" || rec.OldID == rec.NewID || planned[rec.OldID] {
 			continue
 		}
-		rec.NewID = r.plan.state.landed(rec)
-		if rec.OldID == rec.NewID || planned[rec.NewID] {
+		trail := r.plan.state.trail(rec)
+		moving := false
+		for _, id := range trail {
+			moving = moving || planned[id]
+		}
+		rec.NewID = trail[len(trail)-1]
+		if moving || rec.OldID == rec.NewID {
 			continue
 		}
 		if len(want) > 0 && !want[rec.OldID] && !want[rec.NewID] {
