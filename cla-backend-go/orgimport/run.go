@@ -63,6 +63,7 @@ func BuildPlan(ctx context.Context, deps Deps, opts Options) (*Plan, error) {
 	livenessGuard(groups)
 	checkTargets(ctx, deps, groups)
 	targets := applyDecisions(groups, inv, mapping, decisions)
+	checkChains(groups)
 	known := knownAccountsFromGroups(shared, groups)
 	groups = filterIDs(groups, opts.IDs)
 	suggestAccounts(ctx, deps, shared, known, groups, func(g *Group) bool {
@@ -75,7 +76,7 @@ func BuildPlan(ctx context.Context, deps Deps, opts Options) (*Plan, error) {
 		if g.Err != nil || g.Route == RouteManual || g.Pending() {
 			continue
 		}
-		if !routes[g.Route] || (g.Route == RouteRewrite && state.Done(g.Key)) {
+		if !routes[g.Route] || (g.Route == RouteRewrite && state.Done(g.Key) && g.Live != LiveLive && !state.returned(g.Key)) {
 			plan.Skipped++
 			continue
 		}
@@ -252,9 +253,12 @@ func classify(ctx context.Context, deps Deps, g *Group, mapping *Mapping, shared
 		g.Live, liveErr = liveness(ctx, deps, g.OldID)
 		switch g.Live {
 		case LiveLive:
-			g.Route = RouteRegister
-			lookupOrg(ctx, deps, g)
-			return
+			if !mapping.Moves(g.OldID) {
+				g.Route = RouteRegister
+				lookupOrg(ctx, deps, g)
+				return
+			}
+			g.Route = RouteRewrite
 		case LiveUnverified:
 			g.Route, g.ManualReason = RouteRegister, ReasonCRMUnverified
 			lookupOrg(ctx, deps, g)
@@ -333,6 +337,30 @@ func checkSkips(deps Deps, decisions *Decisions, groups []*Group) {
 			if !skipped[accountKey(id)] {
 				fmt.Fprintf(deps.Out, "WARNING: skip decision for %s matches no eligible group\n", id)
 			}
+		}
+	}
+}
+
+// checkChains stops a rewrite whose old Account is the destination of another rewrite of the plan: together
+// they would carry the other group's grants and events past its rows.
+func checkChains(groups []*Group) {
+	active := func(g *Group) bool { return g.Err == nil && g.Route == RouteRewrite && g.NewID != "" }
+	onto := map[string][]*Group{}
+	for _, g := range groups {
+		if active(g) {
+			onto[accountKey(g.NewID)] = append(onto[accountKey(g.NewID)], g)
+		}
+	}
+	for _, g := range groups {
+		for _, other := range onto[accountKey(g.OldID)] {
+			if !active(g) || !active(other) {
+				continue
+			}
+			stopped := g
+			if g.Replayed {
+				stopped = other
+			}
+			stopped.stop(ReasonMoveChain, fmt.Errorf("%s is rewritten onto %s, the Account %s is rewritten from: they cannot run together", other.Key, other.NewID, g.Key))
 		}
 	}
 }
