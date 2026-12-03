@@ -571,7 +571,10 @@ func (s service) UpdateApprovalList(ctx context.Context, authUser *auth.User, cl
 		ProjectSFID:   projectSFID,
 	}
 
-	updatedCorporateSignature, err := s.repo.UpdateApprovalList(ctx, userModel, claGroupModel, companyModel.CompanyID, params, eventArgs)
+	// the approvals table rows are written last: they are throttled and nothing below depends on them
+	updateCtx, updateApprovalTable := deferApprovalTableUpdates(ctx)
+	defer updateApprovalTable()
+	updatedCorporateSignature, err := s.repo.UpdateApprovalList(updateCtx, userModel, claGroupModel, companyModel.CompanyID, params, eventArgs)
 
 	// Invalidate every cached PR-check decision for this project. Approval
 	// list mutations change who is authorized: users newly added must flip
