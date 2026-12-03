@@ -91,8 +91,8 @@ func TestClaimInitialCLAManagerHandlerTrustedCallerGate(t *testing.T) {
 	company := &v1Models.Company{CompanyID: "company-1", CompanyExternalID: "001COMPANY", CompanyName: "Acme"}
 	trusted := &claAuth.TrustedCaller{ClientID: "ss-client", Subject: "ss-client@clients", Trusted: true}
 	untrusted := &claAuth.TrustedCaller{ClientID: "other-client", Subject: "auth0|user", Trusted: false}
-	manager := &models.CompanyClaManager{LfUsername: "writer-user"}
-	username, email, reqID := "writer-user", "writer@example.org", "req-claim"
+	manager := &models.CompanyClaManager{LfUsername: testActingUsername}
+	username, email, reqID := testActingUsername, testActingEmail, "req-claim"
 	validBody := cla_manager.ClaimInitialCLAManagerBody{
 		ActingUsername: ptrString(username),
 		ActingEmail:    ptrEmail(email),
@@ -111,7 +111,7 @@ func TestClaimInitialCLAManagerHandlerTrustedCallerGate(t *testing.T) {
 	defer func() { resolveTrustedActingUser = resolve }()
 	resolveTrustedActingUser = func(_ context.Context, actingUsername string, actingEmail string) (*auth.User, string) {
 		if strings.TrimSpace(actingUsername) == "" || strings.TrimSpace(actingEmail) == "" {
-			return nil, "the acting user email is required to claim the initial CLA manager role"
+			return nil, actingEmailRequiredMsg
 		}
 		return &auth.User{UserName: actingUsername, Email: actingEmail}, ""
 	}
@@ -232,12 +232,12 @@ func TestClaimInitialCLAManagerHandlerTrustedCallerGate(t *testing.T) {
 
 func TestClaimInitialCLAManagerHandlerRejectsWhenVerifierDisabled(t *testing.T) {
 	api := operations.NewEasyclaAPI(nil)
-	service := &fakeClaimInitialService{manager: &models.CompanyClaManager{LfUsername: "writer-user"}}
+	service := &fakeClaimInitialService{manager: &models.CompanyClaManager{LfUsername: testActingUsername}}
 	company := &v1Models.Company{CompanyID: "company-1", CompanyExternalID: "001COMPANY", CompanyName: "Acme"}
 	pcgRepo := &fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}
 	Configure(api, service, &fakeV1CompanyService{company: company}, "", "", pcgRepo, nil, disabledCallerVerifier{})
 
-	username, email, reqID := "writer-user", "writer@example.org", "req-claim"
+	username, email, reqID := testActingUsername, testActingEmail, "req-claim"
 	params := cla_manager.ClaimInitialCLAManagerParams{
 		HTTPRequest: claimRequest("Bearer trusted"),
 		XREQUESTID:  &reqID,
@@ -272,10 +272,11 @@ func TestClaimInitialCLAManagerRefusesAnEmailThatResolvesToAnotherAccount(t *tes
 	svc := newNotReadyService(t)
 	svc.signatureService = signatures
 
-	manager, errorResponse := svc.ClaimInitialCLAManager(context.Background(), &auth.User{UserName: "writer-user"}, "company-1", notReadyProjectSFID, notReadyClaGroupID, "writer-user", "writer@example.org")
+	manager, errorResponse := svc.ClaimInitialCLAManager(context.Background(), &auth.User{UserName: testActingUsername}, "company-1", notReadyProjectSFID, notReadyClaGroupID, testActingUsername, testActingEmail)
 
 	assert.Nil(t, manager)
 	require.NotNil(t, errorResponse)
 	assert.Equal(t, BadRequest, errorResponse.Code)
+	assert.Equal(t, actingEmailMismatchMsg, errorResponse.Message)
 	assert.NotContains(t, errorResponse.Message, designeeUserLFID)
 }

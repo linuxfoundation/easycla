@@ -12,6 +12,11 @@ import (
 	platformModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service/models"
 )
 
+const (
+	actingEmailRequiredMsg = "the acting user email is required to claim the initial CLA manager role"
+	actingEmailMismatchMsg = "the acting user email does not belong to the acting LF username"
+)
+
 var resolveTrustedActingUser = resolveTrustedActingUserImpl
 
 func resolveTrustedActingUserImpl(ctx context.Context, actingUsername string, actingEmail string) (*auth.User, string) {
@@ -22,7 +27,7 @@ func resolveTrustedActingUserImpl(ctx context.Context, actingUsername string, ac
 		return nil, "the acting LF username is required to claim the initial CLA manager role"
 	}
 	if normalizedEmail == "" {
-		return nil, "the acting user email is required to claim the initial CLA manager role"
+		return nil, actingEmailRequiredMsg
 	}
 
 	userServiceClient := v2UserService.GetClient()
@@ -37,7 +42,7 @@ func resolveTrustedActingUserImpl(ctx context.Context, actingUsername string, ac
 	}
 
 	if !strings.EqualFold(byUsername.Username, byEmail.Username) {
-		return nil, "the acting user email does not belong to the acting LF username"
+		return nil, actingEmailMismatchMsg
 	}
 
 	if !emailBelongsToLFUser(byUsername, normalizedEmail) {

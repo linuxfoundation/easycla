@@ -309,7 +309,7 @@ func (s *service) ClaimInitialCLAManager(ctx context.Context, authUser *auth.Use
 	}
 
 	if !strings.EqualFold(strings.TrimSpace(lfxUser.Username), strings.TrimSpace(authUsername)) {
-		msg := "the acting user email does not belong to the acting LF username"
+		msg := actingEmailMismatchMsg
 		log.WithFields(f).Warn(msg)
 		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
 	}
