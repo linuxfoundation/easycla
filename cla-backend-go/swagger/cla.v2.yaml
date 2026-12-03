@@ -3432,6 +3432,62 @@ paths:
       tags:
         - cla-manager
 
+  /company/{companyID}/project/{projectSFID}/cla-manager/self:
+    post:
+      summary: Caller becomes the first CLA Manager on a signed CCLA with none
+      description: >-
+        Adds the acting user named in the request body as CLA Manager when the company has a signed,
+        approved corporate CLA for the project's CLA group and no users are on the signature access
+        control list yet. Admits only requests bearing an allow-listed LFX Self Serve machine token
+        with the platform API audience; the body carries the acting LF username and verified email,
+        which EasyCLA resolves in the user service after the caller passes trusted-caller
+        verification. Uses the same persistence path as createCLAManager. Refused when managers
+        already exist, the CCLA is not signed, or the acting user has no LF Login.
+      operationId: claimInitialCLAManager
+      parameters:
+        - $ref: "#/parameters/x-request-id"
+        - $ref: "#/parameters/x-acl"
+        - $ref: "#/parameters/path-projectSFID"
+        - $ref: "#/parameters/path-companyID"
+        - name: body
+          in: body
+          required: true
+          schema:
+            type: object
+            x-nullable: false
+            required:
+              - actingUsername
+              - actingEmail
+            properties:
+              actingUsername:
+                type: string
+                minLength: 1
+                description: LF username of the user to add as the initial CLA Manager
+              actingEmail:
+                $ref: './common/properties/email.yaml'
+                description: Verified email for the acting user; must belong to that LF account
+      responses:
+        '200':
+          description: 'Success'
+          headers:
+            x-request-id:
+              type: string
+              description: The unique request ID value - assigned/set by the API Gateway based on the session
+          schema:
+            $ref: '#/definitions/company-cla-manager'
+        '400':
+          $ref: '#/responses/invalid-request'
+        '401':
+          $ref: '#/responses/unauthorized'
+        '403':
+          $ref: '#/responses/forbidden-or-company-sanctioned'
+        '409':
+          $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
+      tags:
+        - cla-manager
+
   /company/{companySFID}/contributorAssociation:
     post:
       summary: Associates a contributor with a company

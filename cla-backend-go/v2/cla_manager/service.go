@@ -64,6 +64,10 @@ var (
 	ErrCLAManagerDesigneeConflict = errors.New("user already assigned cla-manager")
 	//ErrProjectSigned returns error if project already signed
 	ErrProjectSigned = errors.New("project already signed")
+	// ErrUnsignedCCLA when no signed corporate CLA exists for the project
+	ErrUnsignedCCLA = errors.New("ccla not signed")
+	// ErrHasCLAManagers when the signed CCLA already has managers on its ACL
+	ErrHasCLAManagers = errors.New("cla managers already exist")
 	//ErrClaGroupNotFound returns error if cla group not found
 	ErrClaGroupNotFound = errors.New("cla group not found")
 	//ErrClaGroupBadRequest returns error if cla group bad request
@@ -97,6 +101,7 @@ type service struct {
 // Service interface
 type Service interface {
 	CreateCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams, authUsername string) (*models.CompanyClaManager, *models.ErrorResponse)
+	ClaimInitialCLAManager(ctx context.Context, authUser *auth.User, companyID, projectSFID, claGroupID, authUsername, userEmail string) (*models.CompanyClaManager, *models.ErrorResponse)
 	DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse
 	InviteCompanyAdmin(ctx context.Context, contactAdmin bool, companyID string, projectID string, userEmail string, name string, contributor *v1User.User, pullRequestURL string) ([]*models.ClaManagerDesignee, error)
 	CreateCLAManagerDesignee(ctx context.Context, companyID string, projectID string, userEmail string) (*models.ClaManagerDesignee, error)
@@ -259,6 +264,80 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 	}
 
 	return claCompanyManager, nil
+}
+
+// ClaimInitialCLAManager adds the acting user as CLA Manager when the company has a signed corporate
+// CLA for the project and the signature ACL is empty. The handler admits only trusted Self Serve
+// callers and validates the acting user from the request body; this path does not require an
+// existing cla-manager ACS scope on the acting user.
+func (s *service) ClaimInitialCLAManager(ctx context.Context, authUser *auth.User, companyID, projectSFID, claGroupID, authUsername, userEmail string) (*models.CompanyClaManager, *models.ErrorResponse) {
+	f := logrus.Fields{
+		"functionName":   "cla_manager.service.ClaimInitialCLAManager",
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+		"companyID":      companyID,
+		"projectSFID":    projectSFID,
+		"claGroupID":     claGroupID,
+		"authUsername":   authUsername,
+	}
+
+	normalizedEmail := strings.TrimSpace(strings.ToLower(userEmail))
+	if normalizedEmail == "" {
+		msg := "caller email is required to claim the initial CLA manager role"
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	signed := true
+	approved := true
+	pageSize := int64(5)
+	sigModel, sigErr := s.signatureService.GetProjectCompanySignature(ctx, companyID, claGroupID, &signed, &approved, nil, &pageSize)
+	if sigErr != nil || sigModel == nil {
+		msg := fmt.Sprintf("no signed corporate CLA found for company %s and project %s", companyID, projectSFID)
+		log.WithFields(f).WithError(sigErr).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if len(sigModel.SignatureACL) > 0 {
+		msg := fmt.Sprintf("corporate CLA for project %s already has CLA managers", projectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: Forbidden}
+	}
+
+	userServiceClient := v2UserService.GetClient()
+	lfxUser, userErr := userServiceClient.SearchUsersByEmail(userEmail)
+	if userErr != nil || lfxUser == nil {
+		msg := fmt.Sprintf("User %s has no LF Login account. User can be added as CLA Manager after LF Login is created", userEmail)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	if lfxUser.Username == "" {
+		msg := fmt.Sprintf("User %s needs to update account with username", userEmail)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+
+	firstName := strings.TrimSpace(lfxUser.FirstName)
+	lastName := strings.TrimSpace(lfxUser.LastName)
+	if firstName == "" {
+		firstName = lfxUser.Username
+	}
+	if lastName == "" {
+		lastName = lfxUser.Username
+	}
+
+	email := strfmt.Email(strings.TrimSpace(userEmail))
+	params := cla_manager.CreateCLAManagerParams{
+		CompanyID:   companyID,
+		ProjectSFID: projectSFID,
+		HTTPRequest: nil,
+		Body: models.ClaManagerUser{
+			FirstName: &firstName,
+			LastName:  &lastName,
+			UserEmail: &email,
+		},
+	}
+
+	return s.CreateCLAManager(ctx, authUser, claGroupID, params, authUsername)
 }
 
 func (s *service) DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse {
