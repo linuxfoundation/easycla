@@ -1,13 +1,13 @@
-# Milestone 4 — EasyCLA in the Project Lens; remove the EasyCLA module from PCC
+# Milestone 4 — EasyCLA in the Project Lens; PCC module retired after a parallel period
 
-**Status**: Planned (2026-12-04) | **Epic**: [lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700) | **Depends on**: M1–M3 plumbing | **Retires**: PCC EasyCLA module | **Effort**: L
+**Status**: Planned (2026-12-04) | **Epic**: [lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700) | **Depends on**: M1–M3 plumbing | **Retires**: PCC EasyCLA module, after a parallel period | **Effort**: L
 **Spec**: [spec.md](spec.md) | **Overview**: [00-overview-fable.md](00-overview-fable.md)
 
 > This replaces the 2026-07 "Not planned" version. The facts below were checked on 2026-12-04 in `lfx-pcc`, `lfx-self-serve`, `acs-cli`, `cla-backend-go` and the production data mirror.
 
 ## Goal
 
-Project teams do in the Self Serve Project Lens everything they do with EasyCLA in PCC today: CLA Groups, templates, GitHub, GitLab and Gerrit repositories, signatures and the activity log. Then the EasyCLA module is removed from PCC.
+Project teams do in the Self Serve Project Lens everything they do with EasyCLA in PCC today: CLA Groups, templates, GitHub, GitLab and Gerrit repositories, signatures and the activity log. PCC keeps its EasyCLA module for a limited period as a fallback, with a banner pointing to the lens, and the module is removed after that period.
 
 The target is **feature parity**. A new product rule is added only when it costs no more than the PCC behaviour.
 
@@ -26,7 +26,7 @@ flowchart LR
 1. **Same API.** Self Serve calls the existing EasyCLA `/v4` endpoints with the signed-in user's own token, as in M1–M3. PCC calls the same endpoints the same way.
 2. **Same people, same powers.** EasyCLA keeps deciding from the user's v1 (ACS) project roles. The lens asks the permission checks PCC asks (`user-service /me/permissions/checks`) to show or hide actions. EasyCLA authorization does not change and no OpenFGA model is added.
 3. **IDs.** The lens knows v2 project IDs; EasyCLA needs Salesforce project IDs. The Self Serve server converts them with the lookup it already has (`lfx.lookup_v1_mapping`). EasyCLA keeps reading the v1 Project Service.
-4. **Roll-out.** Everything stays behind a feature flag until QA signs off parity. PCC stays available until then.
+4. **Roll-out.** Everything stays behind a feature flag until QA signs off parity. Then the lens and PCC run in parallel for a limited period: PCC shows a banner pointing to the lens and stays as the fallback. Both use the same API, data and roles, so nothing needs syncing.
 
 ### Who can do what (unchanged from PCC)
 
@@ -51,7 +51,7 @@ Self Serve's Manage and View roles are a separate system and grant no EasyCLA ri
 | 4 | Signatures | ICLAs: search, invalidate with a reason. CCLAs: CLA Managers, approval criteria, approved contributors. PDF downloads and CSV exports |
 | 5 | Activity | Search the log, export to CSV |
 | 6 | Create and edit | Wizard (name, CLA types, template, preview, projects); edit; enroll and unenroll projects |
-| 7 | Finish | QA against the PCC feature list, product docs, removal of the PCC module |
+| 7 | Finish | QA against the PCC feature list, product docs, banner in PCC pointing to the lens |
 
 Order: areas 1–5 first, because they are the daily work. Area 6 follows, because only 6 to 8 CLA Groups are created per year. Area 7 closes the milestone.
 
@@ -66,7 +66,7 @@ Two things that are simpler than they look:
 
 | Rule | In M4 | Why |
 |---|---|---|
-| Only LF staff can create a CLA Group | Yes | One staff check the lens already has. PCC also lets the `admin` role create |
+| Only LF staff can create a CLA Group | Yes | Stakeholder decision, and the one planned difference from PCC, which also lets the `admin` role create. It is one staff check the lens already has |
 | Each CLA Manager has an e-mail link | Yes | It is a `mailto:` link |
 | PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff |
 | Invalidation e-mail to the contributor | Already there | EasyCLA sends it today |
@@ -76,6 +76,7 @@ Two things that are simpler than they look:
 | Permissions from Self Serve's Manage and View roles | After M4 | Needs a design with the architect |
 | Delete a CLA Group, add a Gerrit instance | No | PCC also answers "contact support" |
 | "CCLA requires ICLA" option | No | No CLA Group uses it |
+| PCC EasyCLA module | Stays for a limited period, with a banner | Fallback if the lens has a problem. PCC keeps its own rules during that period. Removal is a follow-up with an end date |
 
 ## Risks
 
@@ -86,13 +87,14 @@ Two things that are simpler than they look:
 | A project has no v1 to v2 ID mapping | The lens shows "EasyCLA is not available" instead of failing; list such projects during QA |
 | Company Lens CLA components are tied to a company | Build project components; reuse the small pieces (PDF download, activity table) |
 | The prototype's sub-project rules are stricter than PCC | Decide per story; parity wins in M4 |
+| The parallel period never ends | Set the end date when the lens goes live; no changes to the PCC module meanwhile |
 
 ## Exit criteria
 
 - A project can be set up end to end in the Project Lens: CLA Group, template, GitHub org, repositories, and the EasyCLA check passes on a test pull request.
-- Every "Covered" use case in the checklist passes in the lens for the same users who can do it in PCC.
+- Every "Covered" use case in the checklist passes in the lens for the same users who can do it in PCC. The one planned difference: only LF staff can create a CLA Group.
 - Product docs describe EasyCLA in the Project Lens.
-- The PCC EasyCLA module is removed and its links point to the lens.
+- PCC shows a banner pointing to the lens, and the removal of its EasyCLA module has a ticket with an end date.
 
 ## Numbers (production, 2026-12-04)
 
