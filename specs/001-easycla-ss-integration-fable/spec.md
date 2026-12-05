@@ -17,7 +17,7 @@
 | [04-milestone-project-lens-pcc-fable.md](04-milestone-project-lens-pcc-fable.md) | M4 — EasyCLA project administration in Project lens; remove from PCC |
 | [05-milestone-k8s-v2-api-fable.md](05-milestone-k8s-v2-api-fable.md) | M5 — EasyCLA API on Kubernetes as a V2 service; DynamoDB → Postgres evaluation |
 
-> **Program scope**: the program aims to complete **M1–M3** (M1 and M2 implemented and dark-launched; M3 in progress). **M4 and M5 are not planned yet** — they remain decision-gated and may never be implemented. Requirements below that are labelled M4 or M5 are specified but unscheduled. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+> **Program scope**: the program aims to complete **M1–M4** (M1 and M2 implemented and dark-launched; M3 in progress; M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains decision-gated and may never be implemented. Requirements below that are labelled M5 are specified but unscheduled. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -231,7 +231,7 @@ The platform team runs EasyCLA's APIs as an LFX V2 service on Kubernetes (replac
 
 - **UI-first approved**: migrate UIs onto the existing EasyCLA backend APIs first; backend modernization (now M5) in later phases — confirms Q3 below.
 - **Timeline**: target completion **Q3 / early Q4 2026** (tighter than the original end-of-Q4 framing) — argues for parallelizing M3/M4 design work early (Nuno adding SS placement placeholders now).
-- **M4 (formerly M5) is decision-gated**: whether PCC EasyCLA administration moves to Self Serve **or stays in PCC** is an open product decision (Kieran/Manish/Heather) — M4 scope is conditional until resolved; avoid SS/PCC duplication.
+- **M4 (formerly M5) is decision-gated**: whether PCC EasyCLA administration moves to Self Serve **or stays in PCC** is an open product decision (Kieran/Manish/Heather) — M4 scope is conditional until resolved; avoid SS/PCC duplication. **Resolved 2026-12-04**: it moves to the Self Serve Project Lens, see [04](04-milestone-project-lens-pcc-fable.md).
 - **Landing page retirement**: the standalone EasyCLA landing page (`easycla-landing-page`) was judged redundant — users reach the correct flow via the PR-check link directly. Originally attached to the old M3 decommission package; **now deferred** along with the Contributor Console's retirement (2026-09-01).
 - **Post-signing profile redirect**: after signing, redirect contributors to their SS profile to collect additional data (e.g., GitHub identity linking) without adding friction *before* signing — not part of the shipped M2 (the Console's return hand-off lands back on `/profile/clas`); candidate for a follow-up; synergizes with M1's identity mapping.
 - **LFID prerequisite confirmed**: account creation precedes CLA signing (matches the verified code behavior; Q1 below stands).
