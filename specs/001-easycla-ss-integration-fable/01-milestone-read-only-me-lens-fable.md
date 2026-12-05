@@ -3,7 +3,7 @@
 **Status**: Implemented (dark-launched behind the `my-clas-enabled` flag) — delivery epic [linuxfoundation/lfx-self-serve#1157](https://github.com/linuxfoundation/lfx-self-serve/issues/1157) (closed); backend PRs [linuxfoundation/easycla#5125](https://github.com/linuxfoundation/easycla/pull/5125), [linuxfoundation/easycla#5128](https://github.com/linuxfoundation/easycla/pull/5128) | **Depends on**: nothing | **Retires**: nothing | **Effort**: S
 **Spec**: [spec.md](spec.md) | **Overview**: [00-overview-fable.md](00-overview-fable.md) | **API reference**: [docs/MY_CLAS_API.md](../../docs/MY_CLAS_API.md)
 
-> **Program scope**: the program aims to complete **M1–M3**. **M4 and M5 are not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
+> **Program scope**: the program aims to complete **M1–M4**. **M5 is not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
 
 ## Goal
 

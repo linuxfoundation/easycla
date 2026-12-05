@@ -1,68 +1,104 @@
-# Milestone 4 — EasyCLA Project Administration in the Project Lens; remove from PCC
+# Milestone 4 — EasyCLA in the Project Lens; PCC module retired after a parallel period
 
-**Status**: **Not planned** — decision-gated (2026-07-15 review): whether project-level EasyCLA administration moves to Self Serve or stays in PCC is an open product decision (Kieran/Manish/Heather) — this document describes the move-to-SS option; do not start until the placement decision lands | **Depends on**: M3 patterns (role bridge, reporting components) | **Retires**: PCC EasyCLA module (v1-frontend) | **Effort**: L
+**Status**: Planned (2026-12-04) | **Epic**: [lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700) | **Depends on**: M1–M3 plumbing | **Retires**: PCC EasyCLA module, after a parallel period | **Effort**: L
 **Spec**: [spec.md](spec.md) | **Overview**: [00-overview-fable.md](00-overview-fable.md)
 
-> **Not planned.** The program aims to complete **M1–M3**; M4 and M5 are not scheduled and may never be implemented. This document is a design option retained for reference, not committed scope.
+> This replaces the 2026-07 "Not planned" version. The facts below were checked on 2026-12-04 in `lfx-pcc`, `lfx-self-serve`, `acs-cli`, `cla-backend-go` and the production data mirror.
 
 ## Goal
 
-Project administrators configure EasyCLA from Self Serve's Project lens: CLA groups, templates, GitHub/GitLab/Gerrit enrollment, signature reporting, events. The EasyCLA module is then removed from PCC.
+Project teams do in the Self Serve Project Lens everything they do with EasyCLA in PCC today: CLA Groups, templates, GitHub, GitLab and Gerrit repositories, signatures and the activity log. PCC keeps its EasyCLA module for a limited period as a fallback, with a banner pointing to the lens, and the module is removed after that period.
 
-## Current state (facts)
+The target is **feature parity**. A new product rule is added only when it costs no more than the PCC behaviour.
 
-- EasyCLA admin lives **only in PCC v1-frontend** (`modules/tools/cla/…`); PCC v2 has none — so there is no "PCC v2 first" question; SS is the natural target.
-- **Feature inventory** (verified, called via PCC BFF `/cla-services/*` → EasyCLA v4):
-  - **CLA groups**: multi-step creation wizard (name/description validation, ICLA/CCLA flags, conditional "CCLA requires ICLA", project-hierarchy enrollment across foundation/child levels), edit, delete, enroll/unenroll projects.
-  - **Templates**: pick from template library, live ICLA/CCLA PDF preview (server-generated; MetaFields: project name, entity name, contact email), regenerate, download; custom templates are locked from editing.
-  - **GitHub**: EasyCLA GitHub App install flow (env-specific app URLs), org connect/disconnect, per-repo enforcement toggles, enforce-on-all, branch-protection status surfacing, archived-repo handling.
-  - **Gerrit**: instance list per CLA group, add/remove, per-instance repo browsing.
-  - **GitLab**: group connect by URL (auto-enable flag), repo enable/update, disconnect.
-  - **Reporting**: ICLA signatures (search/paginate/CSV, **signature invalidation**), CCLA/approval-criteria views, approved corporate contributors, activity/events log + CSV.
-- **Permissions today**: ~24-entry matrix of `resource:action` checks project-scoped through PCC's ACS-derived permissions, plus guards (project must be Active/Formation; EasyCLA maintenance flag).
-- **SS Project lens today**: exists with per-project modules (meetings, committees, settings…), gated by `project#writer`-style OpenFGA relations plus per-controller checks.
+Screens: [prototype](https://github.com/linuxfoundation/easyclav2-migration-planning/blob/main/Mockups/M4/EasyCLA_M4_prototype.html) and [use-case checklist](https://github.com/linuxfoundation/easyclav2-migration-planning/blob/main/Mockups/M4/EasyCLA_M4_use_cases.html).
 
-## Role mapping
+## How it works
 
-Simpler than M3: PCC's CLA permissions are all **project-scoped admin** authority — they map naturally onto the Project lens's existing "project writer/admin" concept. Two credible options:
+```mermaid
+flowchart LR
+    UI["Project Lens<br/>EasyCLA pages"] --> BFF["Self Serve server<br/>v2 project ID to Salesforce ID"]
+    BFF -->|"user's own token"| GW["lfx-gateway + ACS<br/>v1 roles decide"]
+    GW --> V4["EasyCLA v4 API<br/>unchanged"]
+    V4 --> PS["v1 Project Service"]
+```
 
-- **A. Map to project lens authority (recommended)**: SS gates the CLA admin module on the same project-admin relation used by the lens's other admin features; EasyCLA v4 continues its own server-side checks. v4 accepts SS-authenticated calls with api-gw-audience access tokens (verified in the role-mapping feasibility analysis — authorization keys on the username, not the client/audience); confirm the project-scoped ACS policies admit these operations via spikes 1–2 in [docs/easycla-ss-migration/role-mapping-feasibility.md](../../docs/easycla-ss-migration/role-mapping-feasibility.md), or fall back to the M2M + subject pattern.
-- **B. Reproduce PCC's fine-grained 24-permission matrix**: fidelity, but the matrix mostly collapses to "project CLA admin: yes/no" in practice — reproduce only if an actual persona split (e.g., view-only staff) is confirmed by PM. Audit real role assignments before choosing.
+1. **Same API.** Self Serve calls the existing EasyCLA `/v4` endpoints with the signed-in user's own token, as in M1–M3. PCC calls the same endpoints the same way.
+2. **Same people, same powers.** EasyCLA keeps deciding from the user's v1 (ACS) project roles. The lens asks the permission checks PCC asks (`user-service /me/permissions/checks`) to show or hide actions. EasyCLA authorization does not change and no OpenFGA model is added.
+3. **IDs.** The lens knows v2 project IDs; EasyCLA needs Salesforce project IDs. The Self Serve server converts them with the lookup it already has (`lfx.lookup_v1_mapping`). EasyCLA keeps reading the v1 Project Service.
+4. **Roll-out.** Everything stays behind a feature flag until QA signs off parity. Then the lens and PCC run in parallel for a limited period: PCC shows a banner pointing to the lens and stays as the fallback. Both use the same API, data and roles, so nothing needs syncing.
+
+### Who can do what (unchanged from PCC)
+
+| v1 role on the project | EasyCLA rights |
+|---|---|
+| LF staff program roles: `project-manager`, `community-program-manager`, `lf-program-manager`, `cla-program-manager`, `formation-team` | Everything |
+| `lf-executive`, `lf-admin`, `lf-operations` | Everything except invalidating an ICLA |
+| `admin` | Create and edit CLA Groups; read repositories, signatures and activity |
+| `viewer` | Read |
+
+Source: `acs-cli/services/11-cla-service.yaml`.
+
+Self Serve's Manage and View roles are a separate system and grant no EasyCLA rights in M4. A project admin added only in Self Serve sees no EasyCLA until they hold a v1 role.
 
 ## Scope
 
-### In
+| # | Area | What the lens does |
+|---|---|---|
+| 1 | Access | Menu entry for Active projects, feature flag, permission checks, project ID lookup |
+| 2 | CLA Groups | List for the project; detail with enrolled projects; template view and PDF download |
+| 3 | Repositories | GitHub: add an org, install the app, enforce per repository or on all, auto-enable, branch protection. GitLab: connect a group, enforce, disconnect. Gerrit: list and unlink |
+| 4 | Signatures | ICLAs: search, invalidate with a reason. CCLAs: CLA Managers, approval criteria, approved contributors. PDF downloads and CSV exports |
+| 5 | Activity | Search the log, export to CSV |
+| 6 | Create and edit | Wizard (name, CLA types, template, preview, projects); edit; enroll and unenroll projects |
+| 7 | Finish | QA against the PCC feature list, product docs, banner in PCC pointing to the lens |
 
-1. Project-lens **CLA administration module** covering the inventory above (wizard, templates, three git platforms, reporting incl. invalidation, events/CSV).
-2. **GitHub App install round-trip**: leaving SS to GitHub and returning with install context (mirrors PCC's modal flow; env-specific app slugs).
-3. Server routes in SS calling EasyCLA v4 directly (drop PCC's BFF hop).
-4. Maintenance-mode + project-status gating parity.
-5. **Removal package**: delete PCC v1 EasyCLA module + routes + guards, docs updates.
+Order: areas 1–5 first, because they are the daily work. Area 6 follows, because only 6 to 8 CLA Groups are created per year. Area 7 closes the milestone.
 
-### Out
+All calls are `/v4` endpoints PCC already uses; the full list is in `lfx-pcc/apps/v1-backend/src/modules/cla-services/model/index.ts`.
 
-- Template *authoring* changes (library and PDF generation stay backend-side, untouched).
-- Any change to gating/enforcement behavior (GitHub checks, branch protection logic).
-- PCC v2 work of any kind.
+Two things that are simpler than they look:
 
-## Parity details from the product documentation
+- **GitHub app install needs no callback.** PCC opens GitHub in a new tab, the user clicks "I'm Done Installing", and the list reloads. The lens does the same.
+- **The wizard's project picker.** PCC reads the project hierarchy from the v1 Project Service. The lens reads it from v2 and converts the IDs. A project that is already in a CLA Group cannot be picked, as today.
 
-- **One CLA group per project**: a project (or its parent) can belong to only one CLA group — the wizard's hierarchy validation encodes this; port the rule, not just the UI.
-- **Gerrit is narrower than it looks**: instances are LF-hosted and onboarded via support ticket (not self-service), and enablement is all-or-nothing per instance — the Project-lens Gerrit UI is list/link/unlink only.
-- **Ops behaviors to preserve**: automated PM emails on repo rename/archive/delete; auto branch protection covers only the default branch (documented limitation); the GitHub App needs Merge Queue read permission or checks hang in "Expected".
-- **Signature invalidation** is a documented PM capability (e.g., contributor left the company) — confirmation UX + audit event required (already in scope; docs confirm the use case).
+## Rules
+
+| Rule | In M4 | Why |
+|---|---|---|
+| Only LF staff can create a CLA Group | Yes | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role create. It is one staff check the lens already has |
+| Each CLA Manager has an e-mail link | Yes | It is a `mailto:` link |
+| PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff; the lens limits all of them |
+| Invalidation e-mail to the contributor | Already there | EasyCLA sends it today |
+| Re-signing after an invalidation | Stays blocked | Current behaviour since M2; under discussion in [lfx-self-serve#6668](https://github.com/linuxfoundation/lfx-self-serve/issues/6668) |
+| Project status | Active only | Stakeholder decision. In PCC only an Active project can create a CLA Group, and no Formation - Engaged project uses EasyCLA today |
+| CLA Maintainer role and its notification switches | After M4 | A new role: it needs storage, a way into the lens and an architecture decision |
+| Permissions from Self Serve's Manage and View roles | After M4 | Needs a design with the architect |
+| Delete a CLA Group, add a Gerrit instance | No | PCC also answers "contact support" |
+| "CCLA requires ICLA" option | No | No CLA Group uses it |
+| PCC EasyCLA module | Stays for a limited period, with a banner | Fallback if the lens has a problem. PCC keeps its own rules during that period. Removal is a follow-up with an end date |
 
 ## Risks
 
-| Risk | Notes |
-|------|-------|
-| GitHub App install flow has PCC-specific redirect/return assumptions | Verify the App's configured callback targets; may need an EasyCLA config change to accept SS as the return surface |
-| CLA group creation wizard encodes project-hierarchy rules (foundation/child validation) | Port the validation semantics, not the code; test against real hierarchies incl. standalone projects |
-| Signature invalidation is a destructive admin action | Parity + confirmation UX + audit event verified |
-| PCC and SS project identity (SFID vs slug) mismatches | SS project lens keys on project context; ensure clean SFID mapping for v4 calls |
-| Long tail of small features (archived repos toggle, CSV formats, Gerrit instance quirks) | Inventory-driven checklist; golden-file CSV comparisons as in M3 |
+| Risk | Handling |
+|---|---|
+| A Self Serve project admin without a v1 role sees no EasyCLA | Clear message in the lens; the support doc explains how to get the v1 role |
+| ACS answers are cached for about 30 minutes | A new role can take that long to show; say so in the support doc |
+| A project has no v1 to v2 ID mapping | The lens shows "EasyCLA is not available" instead of failing; list such projects during QA |
+| Company Lens CLA components are tied to a company | Build project components; reuse the small pieces (PDF download, activity table) |
+| The prototype's sub-project rules are stricter than PCC | Decide per story; parity wins in M4 |
+| The parallel period never ends | Set the end date when the lens goes live; no changes to the PCC module meanwhile |
 
 ## Exit criteria
 
-- SC-005: a project can be fully CLA-onboarded (group → template → GitHub org → repos → gating verified on a test PR) purely in SS; PCC EasyCLA module removed behind a feature flag first, then deleted.
-- No regression in enrollment-to-enforcement latency.
+- A project can be set up end to end in the Project Lens: CLA Group, template, GitHub org, repositories, and the EasyCLA check passes on a test pull request.
+- Every "Covered" use case in the checklist passes in the lens for the same users who can do it in PCC, apart from the two LF-staff-only rules above.
+- Product docs describe EasyCLA in the Project Lens.
+- PCC shows a banner pointing to the lens, and the removal of its EasyCLA module has a ticket with an end date.
+
+## Numbers (production, 2026-12-04)
+
+- 82 CLA Groups; 6 to 8 created per year since 2024.
+- About 4,000 repositories, about 370 added per year. 39 are GitLab, none added since 2024.
+- 61 invalidated ICLAs out of about 65,900 signed.
+- 10 projects are Formation - Engaged; none has a CLA Group or a repository in EasyCLA.
