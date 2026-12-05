@@ -66,9 +66,9 @@ Two things that are simpler than they look:
 
 | Rule | In M4 | Why |
 |---|---|---|
-| Only LF staff can create a CLA Group | Yes | Stakeholder decision, and the one planned difference from PCC, which also lets the `admin` role create. It is one staff check the lens already has |
+| Only LF staff can create a CLA Group | Yes | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role create. It is one staff check the lens already has |
 | Each CLA Manager has an e-mail link | Yes | It is a `mailto:` link |
-| PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff |
+| PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff; the lens limits all of them |
 | Invalidation e-mail to the contributor | Already there | EasyCLA sends it today |
 | Re-signing after an invalidation | Stays blocked | Current behaviour since M2; under discussion in [lfx-self-serve#6668](https://github.com/linuxfoundation/lfx-self-serve/issues/6668) |
 | Project status | Active only | Stakeholder decision. In PCC only an Active project can create a CLA Group, and no Formation - Engaged project uses EasyCLA today |
@@ -92,7 +92,7 @@ Two things that are simpler than they look:
 ## Exit criteria
 
 - A project can be set up end to end in the Project Lens: CLA Group, template, GitHub org, repositories, and the EasyCLA check passes on a test pull request.
-- Every "Covered" use case in the checklist passes in the lens for the same users who can do it in PCC. The one planned difference: only LF staff can create a CLA Group.
+- Every "Covered" use case in the checklist passes in the lens for the same users who can do it in PCC, apart from the two LF-staff-only rules above.
 - Product docs describe EasyCLA in the Project Lens.
 - PCC shows a banner pointing to the lens, and the removal of its EasyCLA module has a ticket with an end date.
 
