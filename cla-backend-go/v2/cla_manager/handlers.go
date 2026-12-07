@@ -99,10 +99,13 @@ func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1C
 
 		compCLAManager, errorResponse := service.CreateCLAManager(ctx, authUser, cginfo.ClaGroupID, params, authUser.UserName)
 		if errorResponse != nil {
-			if errorResponse.Code == BadRequest {
+			switch errorResponse.Code {
+			case BadRequest:
 				return cla_manager.NewCreateCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(errorResponse)
-			} else if errorResponse.Code == Conflict {
+			case Conflict:
 				return cla_manager.NewCreateCLAManagerConflict().WithXRequestID(reqID).WithPayload(errorResponse)
+			default:
+				return cla_manager.NewCreateCLAManagerInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse)
 			}
 		}
 

@@ -80,6 +80,7 @@ const pendingRequestStatus = "pending"
 const (
 	userNeedsUsernameMsg            = "user needs to update account with username"
 	userHasNoLFLoginMsg             = "user has no LF Login account. User can be added as CLA Manager after LF Login is created"
+	userLookupFailedMsg             = "unable to look up the user in the user service"
 	initialSignatureLookupFailedMsg = "unable to look up the signed corporate CLA"
 	initialACLLookupFailedMsg       = "unable to read the CLA Managers stored on the corporate CLA"
 )
@@ -198,6 +199,14 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 		return nil, &models.ErrorResponse{
 			Message: userNeedsUsernameMsg,
 			Code:    "400",
+		}
+	}
+
+	if userErr != nil && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+		log.WithFields(f).WithError(userErr).Warn(userLookupFailedMsg)
+		return nil, &models.ErrorResponse{
+			Message: userLookupFailedMsg,
+			Code:    InternalServerError,
 		}
 	}
 

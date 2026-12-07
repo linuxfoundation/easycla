@@ -302,3 +302,53 @@ func TestCreateCLAManagerRefusalsCarryNoAddress(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateCLAManagerUserServiceOutageIsAServerError(t *testing.T) {
+	setupNotReadyHTTP(t, &notReadyHTTP{orgStatus: http.StatusOK, userStatus: http.StatusServiceUnavailable})
+	svc := newNotReadyService(t)
+	firstName, lastName, email := testInitialFirstName, testInitialLastName, strfmt.Email(testInitialEmail)
+
+	_, errorResponse := svc.CreateCLAManager(context.Background(), &auth.User{UserName: testInitialActor}, notReadyClaGroupID, cla_manager.CreateCLAManagerParams{
+		CompanyID:   "company-not-ready",
+		ProjectSFID: notReadyProjectSFID,
+		Body:        models.ClaManagerUser{FirstName: &firstName, LastName: &lastName, UserEmail: &email},
+	}, testInitialActor)
+
+	require.NotNil(t, errorResponse)
+	assert.Equal(t, InternalServerError, errorResponse.Code)
+	assert.Equal(t, userLookupFailedMsg, errorResponse.Message)
+	assert.NotContains(t, errorResponse.Message, testInitialEmail)
+}
+
+type fakeCreateRefusalService struct {
+	Service
+	errorResp *models.ErrorResponse
+}
+
+func (f *fakeCreateRefusalService) CreateCLAManager(_ context.Context, _ *auth.User, _ string, _ cla_manager.CreateCLAManagerParams, _ string) (*models.CompanyClaManager, *models.ErrorResponse) {
+	return nil, f.errorResp
+}
+
+func TestCreateCLAManagerHandlerNeverAnswersOKForARefusal(t *testing.T) {
+	t.Setenv("DISABLE_LOCAL_PERMISSION_CHECKS", "false")
+	managerUser := &auth.User{UserName: "manager-user", Email: "manager@example.com", ACL: auth.ACL{Allowed: true, Scopes: []auth.Scope{{Type: auth.ProjectOrganization, ID: "proj-sfid|comp-sfid"}}}}
+
+	for code, want := range map[string]int{
+		BadRequest:          http.StatusBadRequest,
+		Conflict:            http.StatusConflict,
+		InternalServerError: http.StatusInternalServerError,
+		Forbidden:           http.StatusInternalServerError,
+	} {
+		t.Run(code, func(t *testing.T) {
+			api := operations.NewEasyclaAPI(nil)
+			service := &fakeCreateRefusalService{errorResp: &models.ErrorResponse{Code: code, Message: "refused"}}
+			companyService := &fakeV1CompanyService{company: &v1Models.Company{CompanyID: "company-1", CompanyName: "Acme", CompanyExternalID: "comp-sfid"}}
+			pcgRepo := &fakePCGRepoWithProjects{fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}}
+			Configure(api, service, companyService, "", "", pcgRepo, &fakeEasyCLAUserRepo{}, disabledCallerVerifier{})
+
+			status, _, _ := callWriteOp(t, api, opCreateManager, managerUser)
+
+			assert.Equal(t, want, status)
+		})
+	}
+}
