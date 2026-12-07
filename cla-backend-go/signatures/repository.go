@@ -1384,6 +1384,14 @@ func (repo repository) GetActivePullRequestMetadata(ctx context.Context, gitHubA
 
 // GetSignatureACL returns the signature ACL for the specified signature id
 func (repo repository) GetSignatureACL(ctx context.Context, signatureID string) ([]string, error) {
+	acl, _, err := repo.getSignatureACLRecord(ctx, signatureID)
+	return acl, err
+}
+
+// getSignatureACLRecord returns the stored ACL and whether the signature record exists. A DynamoDB string
+// set cannot be empty, so a signature without managers has no signature_acl attribute at all; only the
+// found flag tells that apart from a missing record.
+func (repo repository) getSignatureACLRecord(ctx context.Context, signatureID string) ([]string, bool, error) {
 	f := logrus.Fields{
 		"functionName":   "v1.signatures.repository.GetSignatureACL",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
@@ -1396,7 +1404,7 @@ func (repo repository) GetSignatureACL(ctx context.Context, signatureID string) 
 	if err != nil {
 		log.WithFields(f).Warnf("error building expression for signature ID query, signatureID: %s, error: %v",
 			signatureID, err)
-		return nil, err
+		return nil, false, err
 	}
 
 	// Assemble the query input parameters
@@ -1413,12 +1421,12 @@ func (repo repository) GetSignatureACL(ctx context.Context, signatureID string) 
 	result, queryErr := repo.dynamoDBClient.GetItem(itemInput)
 	if queryErr != nil {
 		log.WithFields(f).Warnf("error retrieving signature ID: %s, error: %v", signatureID, queryErr)
-		return nil, queryErr
+		return nil, false, queryErr
 	}
 
 	// No match, didn't find it
-	if result.Item == nil {
-		return nil, nil
+	if len(result.Item) == 0 {
+		return nil, false, nil
 	}
 
 	var dbModel DBManagersModel
@@ -1427,10 +1435,10 @@ func (repo repository) GetSignatureACL(ctx context.Context, signatureID string) 
 	if unmarshallErr != nil {
 		log.WithFields(f).Warnf("error converting DB model signature query using signature ID: %s, error: %v",
 			signatureID, unmarshallErr)
-		return nil, unmarshallErr
+		return nil, false, unmarshallErr
 	}
 
-	return dbModel.SignatureACL, nil
+	return dbModel.SignatureACL, true, nil
 }
 
 // Adds the specified expression to the current filter using the And operator. This routine checks the filter added flag
@@ -3658,13 +3666,13 @@ func (repo repository) AddCLAManager(ctx context.Context, signatureID, claManage
 		"signatureID":    signatureID,
 		"claManagerID":   claManagerID,
 	}
-	aclEntries, err := repo.GetSignatureACL(ctx, signatureID)
+	aclEntries, found, err := repo.getSignatureACLRecord(ctx, signatureID)
 	if err != nil {
 		log.WithFields(f).Warnf("unable to fetch signature by ID: %s, error: %+v", signatureID, err)
 		return nil, err
 	}
 
-	if aclEntries == nil {
+	if !found {
 		log.WithFields(f).Warnf("unable to fetch signature by ID: %s - record not found", signatureID)
 		return nil, nil
 	}
@@ -3675,6 +3683,7 @@ func (repo repository) AddCLAManager(ctx context.Context, signatureID, claManage
 		}
 	}
 
+	// A record without signature_acl starts a one-entry set here
 	aclEntries = append(aclEntries, claManagerID)
 	log.WithFields(f).Debugf("To be updated ACL List : %+v", aclEntries)
 
@@ -3687,8 +3696,9 @@ func (repo repository) AddCLAManager(ctx context.Context, signatureID, claManage
 			},
 		},
 		ExpressionAttributeNames: map[string]*string{
-			"#A": aws.String("signature_acl"),
-			"#M": aws.String("date_modified"),
+			"#ID": aws.String("signature_id"),
+			"#A":  aws.String("signature_acl"),
+			"#M":  aws.String("date_modified"),
 		},
 		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{
 			":a": {
@@ -3698,11 +3708,16 @@ func (repo repository) AddCLAManager(ctx context.Context, signatureID, claManage
 				S: aws.String(now),
 			},
 		},
-		UpdateExpression: aws.String("SET #A = :a, #M = :m"),
-		TableName:        aws.String(fmt.Sprintf("cla-%s-signatures", repo.stage)),
+		ConditionExpression: aws.String("attribute_exists(#ID)"),
+		UpdateExpression:    aws.String("SET #A = :a, #M = :m"),
+		TableName:           aws.String(fmt.Sprintf("cla-%s-signatures", repo.stage)),
 	}
 
 	_, updateErr := repo.dynamoDBClient.UpdateItem(input)
+	if isConditionalCheckFailed(updateErr) {
+		log.WithFields(f).Warnf("add CLA manager - signature ID: %s was deleted before the ACL write", signatureID)
+		return nil, nil
+	}
 	if updateErr != nil {
 		log.WithFields(f).Warnf("add CLA manager - unable to update request with new ACL entry of '%s' for signature ID: %s, error: %v",
 			claManagerID, signatureID, updateErr)

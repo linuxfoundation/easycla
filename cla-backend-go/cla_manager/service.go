@@ -5,6 +5,7 @@ package cla_manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	service2 "github.com/linuxfoundation/easycla/cla-backend-go/project/service"
@@ -26,6 +27,9 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	v2UserService "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 )
+
+// ErrSignatureNotFound is returned when the signature disappears between its lookup and the ACL write
+var ErrSignatureNotFound = errors.New("signature not found")
 
 // IService interface defining the functions for the company service
 type IService interface {
@@ -237,6 +241,12 @@ func (s service) AddClaManager(ctx context.Context, authUser *auth.User, company
 	addedSignature, aclErr := s.sigService.AddCLAManager(ctx, sigModel.SignatureID, LFID)
 	if aclErr != nil {
 		return nil, aclErr
+	}
+	// Nothing below may run unless the ACL write landed: the company access, e-mails and event would announce
+	// a manager the signature does not have
+	if addedSignature == nil {
+		log.WithFields(f).Warnf("AddCLAManager - signature: %s not found for the ACL write", sigModel.SignatureID)
+		return nil, ErrSignatureNotFound
 	}
 
 	// Update the company ACL record in EasyCLA
