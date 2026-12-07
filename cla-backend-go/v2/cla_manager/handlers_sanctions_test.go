@@ -40,7 +40,7 @@ type fakeWriteOpsService struct {
 	calls int
 }
 
-func (f *fakeWriteOpsService) ClaimInitialCLAManager(_ context.Context, _ *auth.User, _, _, _, _, _ string) (*models.CompanyClaManager, *models.ErrorResponse) {
+func (f *fakeWriteOpsService) CreateInitialCLAManager(_ context.Context, _ *auth.User, _ string, _ cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse) {
 	f.calls++
 	return nil, nil
 }

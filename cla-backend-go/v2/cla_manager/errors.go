@@ -11,8 +11,8 @@ import (
 
 // buildErrorMessageCreate helper function to build an error message
 func buildErrorMessageCreate(params cla_manager.CreateCLAManagerParams, err error) string {
-	return fmt.Sprintf("problem creating new CLA Manager using company ID: %s, project SFID: %s, firstName: %s, lastName: %s, user email: %s, error: %+v",
-		params.CompanyID, params.ProjectSFID, *params.Body.FirstName, *params.Body.LastName, *params.Body.UserEmail, err)
+	return fmt.Sprintf("problem creating new CLA Manager using company ID: %s, project SFID: %s, error: %+v",
+		params.CompanyID, params.ProjectSFID, err)
 }
 
 // buildErrorMessage helper function to build an error message

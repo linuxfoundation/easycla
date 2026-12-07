@@ -3432,18 +3432,17 @@ paths:
       tags:
         - cla-manager
 
-  /company/{companyID}/project/{projectSFID}/cla-manager/self:
+  /company/{companyID}/project/{projectSFID}/cla-manager/initial:
     post:
-      summary: Caller becomes the first CLA Manager on a signed CCLA with none
+      summary: Adds the first CLA Manager to a signed CCLA that has none
       description: >-
-        Adds the acting user named in the request body as CLA Manager when the company has a signed,
-        approved corporate CLA for the project's CLA group and no users are on the signature access
-        control list yet. Admits only requests bearing an allow-listed LFX Self Serve machine token
-        with the platform API audience; the body carries the acting LF username and verified email,
-        which EasyCLA resolves in the user service after the caller passes trusted-caller
-        verification. Uses the same persistence path as createCLAManager. Refused when managers
-        already exist, the CCLA is not signed, or the acting user has no LF Login.
-      operationId: claimInitialCLAManager
+        Adds the person in the request body as CLA Manager when the company has a signed, approved
+        corporate CLA for the project's CLA group and its stored signature access control list is empty.
+        Admits only requests bearing an allow-listed LFX Self Serve machine token with the platform API
+        audience; Self Serve checks that its user may edit the company and passes that user's LF
+        username as actorUsername, which the event log records. The person is added through the same
+        path as createCLAManager. Refused with 409 when the CCLA already has CLA Managers.
+      operationId: createInitialCLAManager
       parameters:
         - $ref: "#/parameters/x-request-id"
         - $ref: "#/parameters/x-acl"
@@ -3456,16 +3455,26 @@ paths:
             type: object
             x-nullable: false
             required:
-              - actingUsername
-              - actingEmail
+              - firstName
+              - lastName
+              - userEmail
+              - actorUsername
             properties:
-              actingUsername:
+              firstName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              lastName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              userEmail:
+                $ref: './common/properties/email.yaml'
+                description: E-mail of the person to add as the first CLA Manager
+              actorUsername:
                 type: string
                 minLength: 1
-                description: LF username of the user to add as the initial CLA Manager
-              actingEmail:
-                $ref: './common/properties/email.yaml'
-                description: Verified email for the acting user; must belong to that LF account
+                description: LF username of the Self Serve user adding the CLA Manager, recorded in the event log
       responses:
         '200':
           description: 'Success'
