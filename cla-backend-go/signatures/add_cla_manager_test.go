@@ -65,6 +65,31 @@ func TestAddCLAManager(t *testing.T) {
 		assert.Equal(t, map[string]interface{}{"SS": []interface{}{"manager-a", "manager-b"}}, storedACL(table))
 	})
 
+	t.Run("an empty list attribute counts as no managers and becomes a one-entry set", func(t *testing.T) {
+		table := &fakeSignaturesTable{items: []map[string]interface{}{{"signature_id": fakeS("sig-1"), "signature_acl": map[string]interface{}{"L": []interface{}{}}}}, invalidated: map[string]int{}}
+		repo := newRepo(t, table)
+
+		acl, err := repo.GetSignatureACL(context.Background(), "sig-1")
+		require.NoError(t, err)
+		assert.Empty(t, acl)
+
+		sig, err := repo.AddCLAManager(context.Background(), "sig-1", "first-manager")
+
+		require.NoError(t, err)
+		require.NotNil(t, sig)
+		assert.Equal(t, map[string]interface{}{"SS": []interface{}{"first-manager"}}, storedACL(table))
+	})
+
+	t.Run("a list attribute is read as the stored managers", func(t *testing.T) {
+		table := &fakeSignaturesTable{items: []map[string]interface{}{{"signature_id": fakeS("sig-1"), "signature_acl": map[string]interface{}{"L": []interface{}{fakeS("manager-a")}}}}, invalidated: map[string]int{}}
+		repo := newRepo(t, table)
+
+		acl, err := repo.GetSignatureACL(context.Background(), "sig-1")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"manager-a"}, acl)
+	})
+
 	t.Run("a manager already on the list is refused without a write", func(t *testing.T) {
 		table := &fakeSignaturesTable{items: []map[string]interface{}{{"signature_id": fakeS("sig-1"), "signature_acl": map[string]interface{}{"SS": []interface{}{"manager-a"}}}}, invalidated: map[string]int{}}
 		repo := newRepo(t, table)
