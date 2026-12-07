@@ -47,7 +47,8 @@ const (
 	unverifiedCallerMsg      = "unable to verify the caller's bearer token"
 	untrustedCallerMsg       = "this operation is not available to the caller's bearer token"
 
-	initialManagerFieldsRequiredMsg = "firstName, lastName, userEmail and actorUsername are required"
+	initialManagerFieldsRequiredMsg = "firstName, lastName and userEmail are required"
+	initialManagerActorRequiredMsg  = "the caller's token does not identify a user"
 )
 
 // Configure is the API handler routine for CLA Manager routes
@@ -112,7 +113,7 @@ func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1C
 		return cla_manager.NewCreateCLAManagerOK().WithXRequestID(reqID).WithPayload(compCLAManager)
 	})
 
-	api.ClaManagerCreateInitialCLAManagerHandler = cla_manager.CreateInitialCLAManagerHandlerFunc(func(params cla_manager.CreateInitialCLAManagerParams, _ *auth.User) middleware.Responder {
+	api.ClaManagerCreateInitialCLAManagerHandler = cla_manager.CreateInitialCLAManagerHandlerFunc(func(params cla_manager.CreateInitialCLAManagerParams, authUser *auth.User) middleware.Responder {
 		reqID := utils.GetRequestID(params.XREQUESTID)
 		ctx := context.WithValue(params.HTTPRequest.Context(), utils.XREQUESTID, reqID) // nolint
 
@@ -133,19 +134,32 @@ func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1C
 			log.WithFields(f).WithError(err).Warn(unverifiedCallerMsg)
 			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, unverifiedCallerMsg))
 		}
+		if trustedCaller != nil {
+			f["trustedClientID"] = trustedCaller.ClientID
+		}
 		if trustedCaller == nil || !trustedCaller.Trusted {
 			log.WithFields(f).Warn(untrustedCallerMsg)
 			return cla_manager.NewCreateInitialCLAManagerForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, untrustedCallerMsg))
 		}
 
-		actorUsername := strings.TrimSpace(utils.StringValue(params.Body.ActorUsername))
+		if authUser == nil {
+			log.WithFields(f).Warn(initialManagerActorRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, initialManagerActorRequiredMsg))
+		}
+		utils.SetAuthUserProperties(authUser, params.XUSERNAME, params.XEMAIL)
+		actorUsername := strings.TrimSpace(authUser.UserName)
+		if actorUsername == "" {
+			log.WithFields(f).Warn(initialManagerActorRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, initialManagerActorRequiredMsg))
+		}
+		f["actorUsername"] = actorUsername
+
 		firstName := strings.TrimSpace(utils.StringValue(params.Body.FirstName))
 		lastName := strings.TrimSpace(utils.StringValue(params.Body.LastName))
-		if actorUsername == "" || firstName == "" || lastName == "" || params.Body.UserEmail == nil || strings.TrimSpace(params.Body.UserEmail.String()) == "" {
+		if firstName == "" || lastName == "" || params.Body.UserEmail == nil || strings.TrimSpace(params.Body.UserEmail.String()) == "" {
 			log.WithFields(f).Warn(initialManagerFieldsRequiredMsg)
 			return cla_manager.NewCreateInitialCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(utils.ErrorResponseBadRequest(reqID, initialManagerFieldsRequiredMsg))
 		}
-		f["actorUsername"] = actorUsername
 
 		log.WithFields(f).Debug("looking up company by internal ID...")
 		v1CompanyModel, err := v1CompanyService.GetCompany(ctx, params.CompanyID)
@@ -184,8 +198,7 @@ func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1C
 				UserEmail: &userEmail,
 			},
 		}
-		actor := &auth.User{UserName: actorUsername}
-		compCLAManager, errorResponse := service.CreateInitialCLAManager(ctx, actor, cginfo.ClaGroupID, createParams)
+		compCLAManager, errorResponse := service.CreateInitialCLAManager(ctx, authUser, cginfo.ClaGroupID, createParams)
 		if errorResponse != nil {
 			switch errorResponse.Code {
 			case Forbidden:

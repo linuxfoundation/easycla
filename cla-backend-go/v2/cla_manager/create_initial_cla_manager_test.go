@@ -81,11 +81,10 @@ func initialRequest(authorization string) *http.Request {
 	return req
 }
 
-func initialBody(firstName, email, actor string) cla_manager.CreateInitialCLAManagerBody {
+func initialBody(firstName, email string) cla_manager.CreateInitialCLAManagerBody {
 	body := cla_manager.CreateInitialCLAManagerBody{
-		FirstName:     ptrString(firstName),
-		LastName:      ptrString(testInitialLastName),
-		ActorUsername: ptrString(actor),
+		FirstName: ptrString(firstName),
+		LastName:  ptrString(testInitialLastName),
 	}
 	if email != "" {
 		formatted := strfmt.Email(email)
@@ -102,30 +101,33 @@ func TestCreateInitialCLAManagerHandler(t *testing.T) {
 	untrusted := &claAuth.TrustedCaller{ClientID: "other-client", Subject: "auth0|user", Trusted: false}
 	trustedVerifier := fakeInitialVerifier{enabled: true, callers: map[string]*claAuth.TrustedCaller{"Bearer trusted": trusted, "Bearer user": untrusted}}
 	manager := &models.CompanyClaManager{LfUsername: "first-manager"}
-	validBody := initialBody(testInitialFirstName, testInitialEmail, testInitialActor)
+	validBody := initialBody(testInitialFirstName, testInitialEmail)
+	actor := testInitialActor
+	blank := "  "
 
 	tests := []struct {
 		name          string
 		verifier      my_clas.CallerVerifier
 		authorization string
+		xUsername     *string
 		body          cla_manager.CreateInitialCLAManagerBody
 		service       *fakeInitialService
 		pcgErr        error
 		wantStatus    int
 		wantCalls     int
 	}{
-		{name: "allowlisted M2M adds the named person", verifier: &trustedVerifier, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusOK, wantCalls: 1},
-		{name: "user bearer token", verifier: &trustedVerifier, authorization: "Bearer user", body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusForbidden},
-		{name: "unknown M2M client", verifier: &trustedVerifier, authorization: "Bearer other", body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusForbidden},
+		{name: "allow-listed Self Serve user token adds the named person", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusOK, wantCalls: 1},
+		{name: "token from a client off the first-manager list", verifier: &trustedVerifier, authorization: "Bearer user", xUsername: &actor, body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusForbidden},
+		{name: "unknown client", verifier: &trustedVerifier, authorization: "Bearer other", xUsername: &actor, body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusForbidden},
 		{name: "verifier disabled", verifier: disabledCallerVerifier{}, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusForbidden},
 		{name: "token cannot be verified", verifier: &fakeInitialVerifier{enabled: true, err: errors.New("bad token")}, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusUnauthorized},
-		{name: "missing actor", verifier: &trustedVerifier, authorization: "Bearer trusted", body: initialBody(testInitialFirstName, testInitialEmail, "  "), service: &fakeInitialService{manager: manager}, wantStatus: http.StatusBadRequest},
-		{name: "missing first name", verifier: &trustedVerifier, authorization: "Bearer trusted", body: initialBody(" ", testInitialEmail, testInitialActor), service: &fakeInitialService{manager: manager}, wantStatus: http.StatusBadRequest},
-		{name: "missing email", verifier: &trustedVerifier, authorization: "Bearer trusted", body: initialBody(testInitialFirstName, "", testInitialActor), service: &fakeInitialService{manager: manager}, wantStatus: http.StatusBadRequest},
-		{name: "managers already stored", verifier: &trustedVerifier, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: "already has CLA managers", Code: Conflict}}, wantStatus: http.StatusConflict, wantCalls: 1},
-		{name: "stored list unreadable", verifier: &trustedVerifier, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: initialACLLookupFailedMsg, Code: InternalServerError}}, wantStatus: http.StatusInternalServerError, wantCalls: 1},
-		{name: "unsigned CCLA", verifier: &trustedVerifier, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: "not signed", Code: BadRequest}}, wantStatus: http.StatusBadRequest, wantCalls: 1},
-		{name: "CLA group lookup failure", verifier: &trustedVerifier, authorization: "Bearer trusted", body: validBody, service: &fakeInitialService{manager: manager}, pcgErr: errors.New("dynamo down"), wantStatus: http.StatusInternalServerError},
+		{name: "token names no user", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &blank, body: validBody, service: &fakeInitialService{manager: manager}, wantStatus: http.StatusUnauthorized},
+		{name: "missing first name", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: initialBody(" ", testInitialEmail), service: &fakeInitialService{manager: manager}, wantStatus: http.StatusBadRequest},
+		{name: "missing email", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: initialBody(testInitialFirstName, ""), service: &fakeInitialService{manager: manager}, wantStatus: http.StatusBadRequest},
+		{name: "managers already stored", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: "already has CLA managers", Code: Conflict}}, wantStatus: http.StatusConflict, wantCalls: 1},
+		{name: "stored list unreadable", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: initialACLLookupFailedMsg, Code: InternalServerError}}, wantStatus: http.StatusInternalServerError, wantCalls: 1},
+		{name: "unsigned CCLA", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: validBody, service: &fakeInitialService{errorResp: &models.ErrorResponse{Message: "not signed", Code: BadRequest}}, wantStatus: http.StatusBadRequest, wantCalls: 1},
+		{name: "CLA group lookup failure", verifier: &trustedVerifier, authorization: "Bearer trusted", xUsername: &actor, body: validBody, service: &fakeInitialService{manager: manager}, pcgErr: errors.New("dynamo down"), wantStatus: http.StatusInternalServerError},
 	}
 
 	for _, tc := range tests {
@@ -141,6 +143,7 @@ func TestCreateInitialCLAManagerHandler(t *testing.T) {
 				XREQUESTID:  &reqID,
 				CompanyID:   "company-1",
 				ProjectSFID: "proj-sfid",
+				XUSERNAME:   tc.xUsername,
 				Body:        tc.body,
 			}, &auth.User{}).WriteResponse(recorder, runtime.JSONProducer())
 
