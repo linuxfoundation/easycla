@@ -68,7 +68,7 @@ Two things that are simpler than they look:
 
 | Rule | In M4 | Why |
 |---|---|---|
-| Only LF staff can create a CLA Group | Yes | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role and program role holders outside LF staff create. It is one staff check the lens already has |
+| Only LF staff can create a CLA Group | Yes, built last as its own task | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role and program role holders outside LF staff create. LF staff means the ACS `lf-staff` role, the check PCC uses for exports. A rule in the lens screens only: EasyCLA's access rules do not change, and PCC keeps its own rule while it runs in parallel |
 | Each CLA Manager has an e-mail link | Yes | It is a `mailto:` link |
 | PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff; the lens limits all of them |
 | Invalidation e-mail to the contributor | Already there | EasyCLA sends it today |
