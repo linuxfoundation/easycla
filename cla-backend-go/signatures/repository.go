@@ -499,6 +499,12 @@ func (repo repository) AddGithubOrganizationToApprovalList(ctx context.Context, 
 		"signatureID":          signatureID,
 		"GitHubOrganizationID": GitHubOrganizationID,
 	}
+	unlock, lockErr := repo.lockGitHubOrgApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
 	// get item from dynamoDB table
 	log.WithFields(f).Debugf("querying database for GitHub organization approval list using signatureID: %s", signatureID)
 
@@ -605,6 +611,12 @@ func (repo repository) DeleteGithubOrganizationFromApprovalList(ctx context.Cont
 		"signatureID":          signatureID,
 		"GitHubOrganizationID": GitHubOrganizationID,
 	}
+	unlock, lockErr := repo.lockGitHubOrgApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
 	// get item from dynamoDB table
 	result, err := repo.dynamoDBClient.GetItem(&dynamodb.GetItemInput{
 		TableName:      aws.String(repo.signatureTableName),
@@ -3831,6 +3843,17 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	signatureID := cclaSignature.SignatureID
 
+	lock, unlock, lockErr := repo.lockApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
+	if storedErr := repo.loadStoredApprovalLists(ctx, cclaSignature); storedErr != nil {
+		log.WithFields(f).WithError(storedErr).Warnf("unable to read the approval lists of signature: %s", signatureID)
+		return nil, storedErr
+	}
+
 	// Get CLA Manager
 	var cclaManagers []ClaManagerInfoParams
 	for i := range cclaSignature.SignatureACL {
@@ -3943,7 +3966,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4091,7 +4114,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4158,7 +4181,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4300,7 +4323,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4329,7 +4352,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4456,7 +4479,7 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		// If no entries after consolidating all the updates, we need to remove the column
 		if attrList == nil || attrList.L == nil {
 			var rmColErr error
-			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName)
+			cclaSignature, rmColErr = repo.removeColumn(ctx, cclaSignature.SignatureID, columnName, lock)
 			if rmColErr != nil {
 				msg := fmt.Sprintf("unable to remove column %s for signature for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t",
 					columnName, companyID, projectID, true, true)
@@ -4500,12 +4523,13 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 		ExpressionAttributeValues: expressionAttributeValues,
 		UpdateExpression:          aws.String(updateExpression),
 	}
+	holdApprovalListLock(input, lock)
 
 	_, updateErr := repo.dynamoDBClient.UpdateItem(input)
 	if updateErr != nil {
 		log.WithFields(f).Warnf("error updating approval lists for company ID: %s project ID: %s, type: ccla, signed: %t, approved: %t, error: %v",
 			companyID, projectID, signed, approved, updateErr)
-		return nil, updateErr
+		return nil, approvalListLockLost(updateErr)
 	}
 
 	runApprovalTableUpdates(approvalTableUpdates...)
@@ -4520,6 +4544,145 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	// Just grab and use the first one - need to figure out conflict resolution if more than one
 	return updatedSig, nil
+}
+
+// approvalListLockColumn holds, while an approval list update of the CCLA runs, the time its lock expires
+const approvalListLockColumn = "approval_list_lock"
+
+// the lock outlives the 300 s the v4 API lambda may run, so only the lock of a dead update is taken over
+var (
+	approvalListLockTTL  = 330 * time.Second
+	approvalListLockWait = 20 * time.Second
+	approvalListLockPoll = 200 * time.Millisecond
+)
+
+// ErrApprovalListLocked is returned when another update of the same approval lists did not finish in time
+var ErrApprovalListLocked = errors.New("another update of this approval list is still running - please try again")
+
+var errApprovalListNoSignature = errors.New("not found")
+
+// ErrApprovalListLockLost is returned when an update lost its lock before it wrote the lists
+var ErrApprovalListLockLost = errors.New("this approval list update took too long and another one replaced it - please try again")
+
+// holdApprovalListLock makes a write of the approval lists apply only while lock is still the lock of the row
+func holdApprovalListLock(input *dynamodb.UpdateItemInput, lock string) {
+	input.ExpressionAttributeNames["#LOCK"] = aws.String(approvalListLockColumn)
+	if input.ExpressionAttributeValues == nil {
+		input.ExpressionAttributeValues = map[string]*dynamodb.AttributeValue{}
+	}
+	input.ExpressionAttributeValues[":lock"] = &dynamodb.AttributeValue{S: aws.String(lock)}
+	input.ConditionExpression = aws.String("#LOCK = :lock")
+}
+
+func approvalListLockLost(err error) error {
+	if aerr, ok := err.(awserr.Error); ok && aerr.Code() == dynamodb.ErrCodeConditionalCheckFailedException {
+		return ErrApprovalListLockLost
+	}
+	return err
+}
+
+// lockApprovalList lets one approval list update of a CCLA run at a time: an update writes whole lists computed from what
+// it read, so of two that overlap one is lost (easycla#5363). A lock that was never released expires on its own.
+func (repo repository) lockApprovalList(ctx context.Context, signatureID string) (string, func(), error) {
+	key := map[string]*dynamodb.AttributeValue{"signature_id": {S: aws.String(signatureID)}}
+	names := map[string]*string{"#ID": aws.String("signature_id"), "#L": aws.String(approvalListLockColumn)}
+	deadline := time.Now().Add(approvalListLockWait)
+	expired := ""
+	for {
+		mine := strconv.FormatInt(time.Now().Add(approvalListLockTTL).UnixNano(), 10)
+		condition := "attribute_exists(#ID) AND attribute_not_exists(#L)"
+		values := map[string]*dynamodb.AttributeValue{":mine": {S: aws.String(mine)}}
+		if expired != "" {
+			condition = "attribute_exists(#ID) AND #L = :expired"
+			values[":expired"] = &dynamodb.AttributeValue{S: aws.String(expired)}
+		}
+		_, lockErr := repo.dynamoDBClient.UpdateItemWithContext(ctx, &dynamodb.UpdateItemInput{
+			TableName:                 aws.String(repo.signatureTableName),
+			Key:                       key,
+			ExpressionAttributeNames:  names,
+			ExpressionAttributeValues: values,
+			UpdateExpression:          aws.String("SET #L = :mine"),
+			ConditionExpression:       aws.String(condition),
+		})
+		if lockErr == nil {
+			return mine, func() { repo.unlockApprovalList(signatureID, mine) }, nil
+		}
+		if aerr, ok := lockErr.(awserr.Error); !ok || aerr.Code() != dynamodb.ErrCodeConditionalCheckFailedException {
+			return "", nil, lockErr
+		}
+		held, getErr := repo.dynamoDBClient.GetItemWithContext(ctx, &dynamodb.GetItemInput{
+			TableName:                aws.String(repo.signatureTableName),
+			Key:                      key,
+			ExpressionAttributeNames: names,
+			ProjectionExpression:     aws.String("#ID, #L"),
+			ConsistentRead:           aws.Bool(true),
+		})
+		if getErr != nil {
+			return "", nil, getErr
+		}
+		if len(held.Item) == 0 {
+			return "", nil, fmt.Errorf("signature %s: %w", signatureID, errApprovalListNoSignature)
+		}
+		expired = ""
+		if lock := held.Item[approvalListLockColumn]; lock != nil {
+			if until, parseErr := strconv.ParseInt(aws.StringValue(lock.S), 10, 64); parseErr != nil || until < time.Now().UnixNano() {
+				expired = aws.StringValue(lock.S)
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", nil, ErrApprovalListLocked
+		}
+		if expired != "" {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case <-time.After(approvalListLockPoll):
+		}
+	}
+}
+
+// lockGitHubOrgApprovalList takes the approval list lock for a change of the GitHub organization list alone; a signature
+// that does not exist is left to the caller's own checks
+func (repo repository) lockGitHubOrgApprovalList(ctx context.Context, signatureID string) (func(), error) {
+	_, unlock, err := repo.lockApprovalList(ctx, signatureID)
+	if errors.Is(err, errApprovalListNoSignature) {
+		return func() {}, nil
+	}
+	return unlock, err
+}
+
+func (repo repository) unlockApprovalList(signatureID, mine string) {
+	_, err := repo.dynamoDBClient.UpdateItem(&dynamodb.UpdateItemInput{
+		TableName:                 aws.String(repo.signatureTableName),
+		Key:                       map[string]*dynamodb.AttributeValue{"signature_id": {S: aws.String(signatureID)}},
+		ExpressionAttributeNames:  map[string]*string{"#L": aws.String(approvalListLockColumn)},
+		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{":mine": {S: aws.String(mine)}},
+		UpdateExpression:          aws.String("REMOVE #L"),
+		ConditionExpression:       aws.String("#L = :mine"),
+	})
+	if err != nil {
+		log.WithField("signatureID", signatureID).WithError(err).Warn("unable to release the approval list lock - it expires on its own")
+	}
+}
+
+// loadStoredApprovalLists replaces the approval lists of sig with a strongly consistent read of its row
+func (repo repository) loadStoredApprovalLists(ctx context.Context, sig *models.Signature) error {
+	stored, err := repo.GetItemSignatureConsistent(ctx, sig.SignatureID)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		return fmt.Errorf("signature %s not found", sig.SignatureID)
+	}
+	sig.EmailApprovalList = utils.GetNilSliceIfEmpty(stored.EmailApprovalList)
+	sig.DomainApprovalList = utils.GetNilSliceIfEmpty(stored.EmailDomainApprovalList)
+	sig.GithubUsernameApprovalList = utils.GetNilSliceIfEmpty(stored.GitHubUsernameApprovalList)
+	sig.GithubOrgApprovalList = utils.GetNilSliceIfEmpty(stored.GitHubOrgApprovalList)
+	sig.GitlabUsernameApprovalList = utils.GetNilSliceIfEmpty(stored.GitlabUsernameApprovalList)
+	sig.GitlabOrgApprovalList = utils.GetNilSliceIfEmpty(stored.GitlabOrgApprovalList)
+	return nil
 }
 
 type approvalTableUpdatesKey struct{}
@@ -5323,7 +5486,7 @@ func (repo repository) approvedEmployeeSignatures(ctx context.Context, projectID
 }
 
 // removeColumn is a helper function to remove a given column when we need to zero out the column value - typically the approval list
-func (repo repository) removeColumn(ctx context.Context, signatureID, columnName string) (*models.Signature, error) {
+func (repo repository) removeColumn(ctx context.Context, signatureID, columnName, lock string) (*models.Signature, error) {
 	f := logrus.Fields{
 		"functionName": "v1.signatures.repository.removeColumn",
 		"signatureID":  signatureID,
@@ -5345,16 +5508,22 @@ func (repo repository) removeColumn(ctx context.Context, signatureID, columnName
 		UpdateExpression: aws.String("REMOVE #" + columnName),
 		ReturnValues:     aws.String(dynamodb.ReturnValueNone),
 	}
+	holdApprovalListLock(input, lock)
 
 	_, updateErr := repo.dynamoDBClient.UpdateItem(input)
 	if updateErr != nil {
 		log.WithFields(f).Warnf("error removing approval lists column %s for signature ID: %s, error: %v", columnName, signatureID, updateErr)
-		return nil, updateErr
+		return nil, approvalListLockLost(updateErr)
 	}
 
 	updatedSig, sigErr := repo.GetSignature(ctx, signatureID)
 	if sigErr != nil {
 		return nil, sigErr
+	}
+	if updatedSig != nil {
+		if storedErr := repo.loadStoredApprovalLists(ctx, updatedSig); storedErr != nil {
+			return nil, storedErr
+		}
 	}
 
 	return updatedSig, nil
