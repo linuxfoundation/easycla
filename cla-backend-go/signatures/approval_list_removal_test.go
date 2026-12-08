@@ -62,6 +62,8 @@ type fakeSignaturesTable struct {
 	// failIndex makes every Query against that index fail (an outage isolated to one GSI)
 	failIndex    string
 	beforeUpdate func(item map[string]interface{})
+	// afterQuery runs after a Query took its snapshot of the items, with the index it read
+	afterQuery func(indexName string)
 	// reads records every GetItem and BatchGetItem; unprocessedOnce makes the first BatchGetItem
 	// leave that many keys unprocessed, as DynamoDB may under throttling; unprocessedAlways does
 	// so on every BatchGetItem (a sustained throttle)
@@ -285,6 +287,14 @@ func (f *fakeSignaturesTable) handleQuery(w http.ResponseWriter, body []byte) {
 	defer f.mu.Unlock()
 	f.queries = append(f.queries, captured)
 	items := f.items
+	if f.afterQuery != nil {
+		// the hook models a writer that lands after this read: the answer is built from a copy taken before it runs
+		items = make([]map[string]interface{}, 0, len(f.items))
+		for _, item := range f.items {
+			items = append(items, fakeCopyItem(item))
+		}
+		f.afterQuery(req.IndexName)
+	}
 	failing := (f.failQueryAt > 0 && len(f.queries) == f.failQueryAt) || (f.failIndex != "" && req.IndexName == f.failIndex)
 	maxRawPage := f.maxRawPage
 	if failing {
@@ -421,9 +431,25 @@ func (f *fakeSignaturesTable) handleUpdate(w http.ResponseWriter, body []byte) {
 			invalidation = true
 		}
 	}
+	// taking and releasing the approval list lock is no write of the signature's data: it is neither recorded nor failed
+	lockOnly := true
+	for _, attrName := range req.ExpressionAttributeNames {
+		if attrName != "signature_id" && attrName != approvalListLockColumn {
+			lockOnly = false
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	item := f.find(signatureID)
+	if lockOnly {
+		if !fakeEvalCondition(req.ConditionExpression, req.ExpressionAttributeNames, req.ExpressionAttributeValues, item) {
+			fakeWriteError(w, "ConditionalCheckFailedException", "The conditional request failed")
+			return
+		}
+		fakeApplyUpdate(item, req)
+		fakeWriteJSON(w, map[string]interface{}{})
+		return
+	}
 	if item != nil && f.beforeUpdate != nil {
 		// the hook models a concurrent writer; it may also delete the item (see removeLocked)
 		f.beforeUpdate(item)

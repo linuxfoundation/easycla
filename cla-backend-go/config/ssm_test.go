@@ -474,7 +474,7 @@ func (f *fakeParameterStore) session(t *testing.T) *session.Session {
 
 func rolloutParameterStore() *fakeParameterStore {
 	return &fakeParameterStore{
-		missing: map[string]bool{"cla-org-lens-base-test": true, "cla-ss-trusted-client-ids-test": true},
+		missing: map[string]bool{"cla-org-lens-base-test": true, "cla-ss-trusted-client-ids-test": true, "cla-ss-first-manager-client-ids-test": true},
 		values: map[string]string{
 			"cla-member-service-create-company-enabled-test": "true",
 			"cla-acs-direct-roles-enabled-test":              "true",
@@ -498,6 +498,7 @@ func assertRolloutConfig(t *testing.T, cfg Config) {
 	assert.Equal(t, "https://member-service.invalid", cfg.MemberService.BaseURL)
 	assert.Equal(t, "", cfg.OrgLensURL)
 	assert.Nil(t, cfg.SelfServe.TrustedClientIDs)
+	assert.Nil(t, cfg.SelfServe.FirstManagerClientIDs)
 	assert.Equal(t, SSS{BaseURL: "https://sss.invalid", Audience: "sss-audience", Enabled: true}, cfg.SSS)
 }
 
@@ -616,4 +617,37 @@ func TestBatchedParametersGetParameter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "test-value", aws.StringValue(out.Parameter.Value))
 	assert.Equal(t, []string{"cla-other-test"}, store.singleNames)
+}
+
+const testSharedClientID = "shared-client"
+
+func TestLoadConfigKeepsTheFirstManagerAllowListApart(t *testing.T) {
+	oldConfig := easyCLAConfig
+	t.Cleanup(func() { easyCLAConfig = oldConfig })
+
+	t.Run("each list comes from its own key", func(t *testing.T) {
+		store := rolloutParameterStore()
+		delete(store.missing, "cla-ss-trusted-client-ids-test")
+		delete(store.missing, "cla-ss-first-manager-client-ids-test")
+		store.values["cla-ss-trusted-client-ids-test"] = testSharedClientID
+		store.values["cla-ss-first-manager-client-ids-test"] = "first-manager-client, second-client"
+
+		cfg, err := LoadConfig("", store.session(t), "test")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{testSharedClientID}, cfg.SelfServe.TrustedClientIDs)
+		assert.Equal(t, []string{"first-manager-client", "second-client"}, cfg.SelfServe.FirstManagerClientIDs)
+	})
+
+	t.Run("the shared list does not enable the first-manager route", func(t *testing.T) {
+		store := rolloutParameterStore()
+		delete(store.missing, "cla-ss-trusted-client-ids-test")
+		store.values["cla-ss-trusted-client-ids-test"] = testSharedClientID
+
+		cfg, err := LoadConfig("", store.session(t), "test")
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{testSharedClientID}, cfg.SelfServe.TrustedClientIDs)
+		assert.Nil(t, cfg.SelfServe.FirstManagerClientIDs)
+	})
 }

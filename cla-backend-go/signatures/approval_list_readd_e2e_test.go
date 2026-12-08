@@ -43,7 +43,8 @@ func TestUpdateApprovalListReAddRestoresRemovalInvalidatedAcknowledgments(t *tes
 	assert.Equal(t, ApprovalListRemovalReasonPrefix+utils.EmailCriteria+")", fakeItemString(alice, "invalidation_reason"))
 	assert.Equal(t, readdManager, fakeItemString(alice, "invalidated_by"))
 	assert.NotEmpty(t, fakeItemString(alice, "date_invalidated"))
-	assert.Empty(t, h.signatureReads(), "a remove-only edit reads no signature by key")
+	assert.Equal(t, []fakeCapturedRead{{tableName: readdSignatures, signatureIDs: []string{readdCCLAID}, consistentRead: true}}, h.signatureReads(),
+		"a remove-only edit reads only the lists of its own CCLA by key")
 	h.assertUntouched(t, before["sig-002"])
 	h.assertUntouched(t, before["sig-003"])
 	h.assertUntouched(t, before["sig-004"])
@@ -189,7 +190,7 @@ func TestUpdateApprovalListReAddNothingToRestore(t *testing.T) {
 				h.assertUntouched(t, item)
 			}
 		}
-		assert.Empty(t, h.signatureReads())
+		assert.Equal(t, []fakeCapturedRead{{tableName: readdSignatures, signatureIDs: []string{readdCCLAID}, consistentRead: true}}, h.signatureReads())
 		h.table.mu.Lock()
 		assert.Empty(t, h.table.invalidated)
 		h.table.mu.Unlock()

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 
@@ -21,8 +22,10 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/cla_manager"
 	v1User "github.com/linuxfoundation/easycla/cla-backend-go/user"
+	"github.com/linuxfoundation/easycla/cla-backend-go/v2/my_clas"
 
 	"github.com/go-openapi/runtime/middleware"
+	"github.com/go-openapi/strfmt"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 )
 
@@ -31,14 +34,25 @@ const (
 	BadRequest = "400"
 	//Conflict error Response code
 	Conflict = "409"
+	// Forbidden error Response code
+	Forbidden = "403"
+	// InternalServerError error Response code
+	InternalServerError = "500"
 	// NotFound error Response code
 	NotFound = "404"
 	//Accepted Response code
 	Accepted = "202"
+
+	trustedCallerRequiredMsg = "this operation requires a trusted LFX Self Serve caller"
+	unverifiedCallerMsg      = "unable to verify the caller's bearer token"
+	untrustedCallerMsg       = "this operation is not available to the caller's bearer token"
+
+	initialManagerFieldsRequiredMsg = "firstName, lastName and userEmail are required"
+	initialManagerActorRequiredMsg  = "the caller's token does not identify a user"
 )
 
 // Configure is the API handler routine for CLA Manager routes
-func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1Company.IService, LfxPortalURL, CorporateConsoleV2URL string, projectClaGroupRepo projects_cla_groups.Repository, easyCLAUserRepo v1User.RepositoryService) { // nolint
+func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1Company.IService, LfxPortalURL, CorporateConsoleV2URL string, projectClaGroupRepo projects_cla_groups.Repository, easyCLAUserRepo v1User.RepositoryService, callerVerifier my_clas.CallerVerifier) { // nolint
 	api.ClaManagerCreateCLAManagerHandler = cla_manager.CreateCLAManagerHandlerFunc(func(params cla_manager.CreateCLAManagerParams, authUser *auth.User) middleware.Responder {
 		reqID := utils.GetRequestID(params.XREQUESTID)
 		ctx := utils.ContextWithRequestAndUser(params.HTTPRequest.Context(), reqID, authUser) // nolint
@@ -86,14 +100,119 @@ func Configure(api *operations.EasyclaAPI, service Service, v1CompanyService v1C
 
 		compCLAManager, errorResponse := service.CreateCLAManager(ctx, authUser, cginfo.ClaGroupID, params, authUser.UserName)
 		if errorResponse != nil {
-			if errorResponse.Code == BadRequest {
+			switch errorResponse.Code {
+			case BadRequest:
 				return cla_manager.NewCreateCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(errorResponse)
-			} else if errorResponse.Code == Conflict {
+			case Conflict:
 				return cla_manager.NewCreateCLAManagerConflict().WithXRequestID(reqID).WithPayload(errorResponse)
+			default:
+				return cla_manager.NewCreateCLAManagerInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse)
 			}
 		}
 
 		return cla_manager.NewCreateCLAManagerOK().WithXRequestID(reqID).WithPayload(compCLAManager)
+	})
+
+	api.ClaManagerCreateInitialCLAManagerHandler = cla_manager.CreateInitialCLAManagerHandlerFunc(func(params cla_manager.CreateInitialCLAManagerParams, authUser *auth.User) middleware.Responder {
+		reqID := utils.GetRequestID(params.XREQUESTID)
+		ctx := context.WithValue(params.HTTPRequest.Context(), utils.XREQUESTID, reqID) // nolint
+
+		f := logrus.Fields{
+			"functionName":   "v2.cla_manager.handlers.ClaManagerCreateInitialCLAManagerHandler",
+			utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+			"CompanyID":      params.CompanyID,
+			"ProjectSFID":    params.ProjectSFID,
+		}
+
+		if callerVerifier == nil || !callerVerifier.Enabled() {
+			log.WithFields(f).Warn(trustedCallerRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, trustedCallerRequiredMsg))
+		}
+
+		trustedCaller, err := my_clas.VerifyCaller(callerVerifier, params.HTTPRequest, f)
+		if err != nil {
+			log.WithFields(f).WithError(err).Warn(unverifiedCallerMsg)
+			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, unverifiedCallerMsg))
+		}
+		if trustedCaller != nil {
+			f["trustedClientID"] = trustedCaller.ClientID
+		}
+		if trustedCaller == nil || !trustedCaller.Trusted {
+			log.WithFields(f).Warn(untrustedCallerMsg)
+			return cla_manager.NewCreateInitialCLAManagerForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, untrustedCallerMsg))
+		}
+
+		if authUser == nil {
+			log.WithFields(f).Warn(initialManagerActorRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, initialManagerActorRequiredMsg))
+		}
+		utils.SetAuthUserProperties(authUser, params.XUSERNAME, params.XEMAIL)
+		actorUsername := strings.TrimSpace(authUser.UserName)
+		if actorUsername == "" {
+			log.WithFields(f).Warn(initialManagerActorRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerUnauthorized().WithXRequestID(reqID).WithPayload(utils.ErrorResponseUnauthorized(reqID, initialManagerActorRequiredMsg))
+		}
+		f["actorUsername"] = actorUsername
+
+		firstName := strings.TrimSpace(utils.StringValue(params.Body.FirstName))
+		lastName := strings.TrimSpace(utils.StringValue(params.Body.LastName))
+		if firstName == "" || lastName == "" || params.Body.UserEmail == nil || strings.TrimSpace(params.Body.UserEmail.String()) == "" {
+			log.WithFields(f).Warn(initialManagerFieldsRequiredMsg)
+			return cla_manager.NewCreateInitialCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(utils.ErrorResponseBadRequest(reqID, initialManagerFieldsRequiredMsg))
+		}
+
+		log.WithFields(f).Debug("looking up company by internal ID...")
+		v1CompanyModel, err := v1CompanyService.GetCompany(ctx, params.CompanyID)
+		if err != nil || v1CompanyModel == nil {
+			msg := fmt.Sprintf("unable to lookup company by ID: %s", params.CompanyID)
+			log.WithFields(f).WithError(err).Warn(msg)
+			return cla_manager.NewCreateInitialCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(utils.ErrorResponseBadRequest(reqID, msg))
+		}
+
+		if sanctionedResp := utils.RejectIfCompanySanctioned(ctx, v1CompanyModel); sanctionedResp != nil {
+			log.WithFields(f).Warnf("company %s is sanctioned - rejecting CreateInitialCLAManager", v1CompanyModel.CompanyID)
+			return sanctionedResp
+		}
+
+		log.WithFields(f).Debug("looking up CLA Group for projectSFID...")
+		cginfo, err := projectClaGroupRepo.GetClaGroupIDForProject(ctx, params.ProjectSFID)
+		if err != nil {
+			if err == projects_cla_groups.ErrProjectNotAssociatedWithClaGroup {
+				msg := fmt.Sprintf("no CLA Group associated with this project: %s", params.ProjectSFID)
+				log.WithFields(f).WithError(err).Warn(msg)
+				return cla_manager.NewCreateInitialCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(utils.ErrorResponseBadRequestWithError(reqID, msg, err))
+			}
+			msg := fmt.Sprintf("unable to lookup CLA Group for project: %s", params.ProjectSFID)
+			log.WithFields(f).WithError(err).Warn(msg)
+			return cla_manager.NewCreateInitialCLAManagerInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, msg))
+		}
+
+		userEmail := strfmt.Email(strings.TrimSpace(params.Body.UserEmail.String()))
+		createParams := cla_manager.CreateCLAManagerParams{
+			CompanyID:   v1CompanyModel.CompanyID,
+			ProjectSFID: params.ProjectSFID,
+			XREQUESTID:  params.XREQUESTID,
+			Body: models.ClaManagerUser{
+				FirstName: &firstName,
+				LastName:  &lastName,
+				UserEmail: &userEmail,
+			},
+		}
+		compCLAManager, errorResponse := service.CreateInitialCLAManager(ctx, authUser, cginfo.ClaGroupID, createParams)
+		if errorResponse != nil {
+			switch errorResponse.Code {
+			case Forbidden:
+				return cla_manager.NewCreateInitialCLAManagerForbidden().WithXRequestID(reqID).WithPayload(errorResponse)
+			case Conflict:
+				return cla_manager.NewCreateInitialCLAManagerConflict().WithXRequestID(reqID).WithPayload(errorResponse)
+			case InternalServerError:
+				return cla_manager.NewCreateInitialCLAManagerInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse)
+			default:
+				return cla_manager.NewCreateInitialCLAManagerBadRequest().WithXRequestID(reqID).WithPayload(errorResponse)
+			}
+		}
+
+		return cla_manager.NewCreateInitialCLAManagerOK().WithXRequestID(reqID).WithPayload(compCLAManager)
 	})
 
 	api.ClaManagerDeleteCLAManagerHandler = cla_manager.DeleteCLAManagerHandlerFunc(func(params cla_manager.DeleteCLAManagerParams, authUser *auth.User) middleware.Responder {

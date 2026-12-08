@@ -135,6 +135,8 @@ type MemberService struct {
 // values whose caller-supplied identity list the My CLAs endpoints accept as authorized
 type SelfServe struct {
 	TrustedClientIDs []string `json:"trusted_client_ids"`
+	// FirstManagerClientIDs are the Auth0 azp values allowed to add the first CLA Manager to a CCLA with none
+	FirstManagerClientIDs []string `json:"first_manager_client_ids"`
 }
 
 // Auth0 model

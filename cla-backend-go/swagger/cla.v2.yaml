@@ -3432,6 +3432,68 @@ paths:
       tags:
         - cla-manager
 
+  /company/{companyID}/project/{projectSFID}/cla-manager/initial:
+    post:
+      summary: Adds the first CLA Manager to a signed CCLA that has none
+      description: >-
+        Adds the person in the request body as CLA Manager when the company has a signed, approved
+        corporate CLA for the project's CLA group and its stored signature access control list is empty.
+        Admits only the LFX Self Serve user token whose client is on the first-manager allow-list and
+        whose audience is the platform API; Self Serve checks that its user may edit the company before
+        calling, and the event log records that user. The person is added through the same path as
+        createCLAManager. Refused with 409 when the CCLA already has CLA Managers.
+      operationId: createInitialCLAManager
+      parameters:
+        - $ref: "#/parameters/x-request-id"
+        - $ref: "#/parameters/x-acl"
+        - $ref: "#/parameters/x-username"
+        - $ref: "#/parameters/x-email"
+        - $ref: "#/parameters/path-projectSFID"
+        - $ref: "#/parameters/path-companyID"
+        - name: body
+          in: body
+          required: true
+          schema:
+            type: object
+            x-nullable: false
+            required:
+              - firstName
+              - lastName
+              - userEmail
+            properties:
+              firstName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              lastName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              userEmail:
+                $ref: './common/properties/email.yaml'
+                description: E-mail of the person to add as the first CLA Manager
+      responses:
+        '200':
+          description: 'Success'
+          headers:
+            x-request-id:
+              type: string
+              description: The unique request ID value - assigned/set by the API Gateway based on the session
+          schema:
+            $ref: '#/definitions/company-cla-manager'
+        '400':
+          $ref: '#/responses/invalid-request'
+        '401':
+          $ref: '#/responses/unauthorized'
+        '403':
+          $ref: '#/responses/forbidden-or-company-sanctioned'
+        '409':
+          $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
+      tags:
+        - cla-manager
+
   /company/{companySFID}/contributorAssociation:
     post:
       summary: Associates a contributor with a company

@@ -56,13 +56,12 @@ for (const who of [ID1, ID2]) {
 
     // Me lens
     await page.goto(`${e2e.SS}/profile/clas`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    const rowSel = '[data-testid^="agreement-row-"]:not([data-testid^="agreement-row-actions-"])';
-    await page.locator(`${rowSel}, [data-testid="my-clas-error"], [data-testid^="my-clas-empty"]`).first().waitFor({ timeout: 90000 }).catch(() => {});
+    await e2e.clasPageReady(page);
     await e2e.hideOverlays(page);
-    const rows = await page.locator(rowSel).count();
-    const empty = await page.locator('[data-testid^="my-clas-empty"]').count();
-    const errorState = await page.locator('[data-testid="my-clas-error"]').count();
-    const signBtn = await page.getByTestId('sign-cla-action').count();
+    const rows = await page.locator(e2e.clasPage.rows).count();
+    const empty = await page.locator(e2e.clasPage.empty).count();
+    const errorState = await page.locator(e2e.clasPage.error).count();
+    const signBtn = await page.locator(e2e.clasPage.sign).count();
     await e2e.shot(page, `${who}-me-clas`);
     check(`${P}-ME-LENS`, errorState === 0 && (rows > 0 || empty > 0), `rows=${rows} empty=${empty > 0} error=${errorState > 0} sign-cla-action=${signBtn}`);
     check(`${P}-ME-LENS-MATCHES-BFF`, rows === agreements.length || (rows === 0 && agreements.length === 0), `UI rows=${rows} vs BFF agreements=${agreements.length}`);

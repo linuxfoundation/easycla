@@ -395,7 +395,7 @@ func (s *service) SendDesigneeEmailToUserWithNoLFID(ctx context.Context, input D
 
 	// Also send invitation for the "contact" role which is required to access Corporate Console
 	// This is sent at organization scope (not project|organization)
-	contactSubject := fmt.Sprintf("EasyCLA: Invitation to access Corporate Console for %s", input.companyName)
+	contactSubject := fmt.Sprintf("EasyCLA: Invitation to access EasyCLA for %s", input.companyName)
 	contactBody, contactBodyErr := emails.RenderV2ToCLAManagerDesigneeTemplate(s.emailTemplateService, input.projectSFIDs,
 		emails.V2ToCLAManagerDesigneeTemplateParams{
 			CommonEmailParams: emails.CommonEmailParams{
@@ -492,7 +492,7 @@ func (s *service) SendEmailToUserWithNoLFID(ctx context.Context, input EmailToUs
 
 	// Also send invitation for the "contact" role which is required to access Corporate Console
 	// This is sent at organization scope (not project|organization)
-	contactSubject := fmt.Sprintf("EasyCLA: Invitation to access Corporate Console for %s", input.companyName)
+	contactSubject := fmt.Sprintf("EasyCLA: Invitation to access EasyCLA for %s", input.companyName)
 	contactBody, contactBodyErr := emails.RenderV2CLAManagerToUserWithNoLFIDTemplate(s.emailTemplateService, input.projectID, emails.V2CLAManagerToUserWithNoLFIDTemplateParams{
 		CommonEmailParams: emails.CommonEmailParams{
 			RecipientName: input.userWithNoLFIDName,
