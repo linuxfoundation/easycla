@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/signatures"
 	"github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	acs_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/acs-service"
@@ -32,6 +33,9 @@ const (
 	AddCLAManager     = "add"
 	DeleteCLAManager  = "delete"
 )
+
+// companySignaturesPageSize is above the number of CCLAs any one company holds
+const companySignaturesPageSize = 10000
 
 // ErrNoExternalID when company does not have externalID
 var ErrNoExternalID = errors.New("company External ID does not exist")
@@ -512,8 +516,48 @@ func (s *service) projectMappings(ctx context.Context, claGroupID string) ([]*pr
 	return mappings, nil
 }
 
+// keepsCLAManagerScope reports whether mgr still manages another signed CCLA of the Account that shares the cla-manager
+// scope of this signature: any CLA Group of the foundation when it signs at foundation level, else the same CLA Group
+func (s *service) keepsCLAManagerScope(ctx context.Context, companySFID string, signature Signature, foundationSFID string, signedAtFoundation bool, mgr string) (bool, error) {
+	claGroupIDs := utils.NewStringSet()
+	claGroupIDs.Add(signature.SignatureProjectID)
+	if signedAtFoundation {
+		mappings, err := s.projectsClaGroupRepo.GetProjectsIdsForFoundation(ctx, foundationSFID)
+		if err != nil {
+			return false, err
+		}
+		for _, mapping := range mappings {
+			claGroupIDs.Add(mapping.ClaGroupID)
+		}
+	}
+	companies, err := s.companyRepo.GetCompaniesByExternalID(ctx, companySFID, true)
+	if err != nil {
+		return false, err
+	}
+	cclaType := utils.SignatureTypeCCLA
+	for _, companyModel := range companies {
+		cclas, err := s.signatureRepo.GetCompanySignatures(ctx, signatures.GetCompanySignaturesParams{CompanyID: companyModel.CompanyID, CompanyName: &companyModel.CompanyName, SignatureType: &cclaType}, companySignaturesPageSize, false)
+		if err != nil {
+			return false, err
+		}
+		for _, ccla := range cclas.Signatures {
+			if ccla.SignatureID == signature.SignatureID || !claGroupIDs.Include(ccla.ProjectID) {
+				continue
+			}
+			stored, err := s.signatureRepo.GetItemSignatureConsistent(ctx, ccla.SignatureID)
+			if err != nil {
+				return false, err
+			}
+			if stored != nil && stored.SignatureSigned && stored.SignatureApproved && utils.StringInSlice(mgr, stored.SignatureACL) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // helper function that assigns acl permissions(v2 specific)
-func (s *service) updateCLAManagerPermissions(signature Signature, managers []string, action string) error {
+func (s *service) updateCLAManagerPermissions(signature Signature, managers []string, action string) error { // nolint: gocyclo
 	ctx := utils.NewContext()
 	f := logrus.Fields{
 		"functionName":  "updateCLAManagerPermissions",
@@ -586,6 +630,16 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 		lfUser, email, userErr := managerUser(f, userClient, mgr)
 		if userErr != nil {
 			return userErr
+		}
+		if action == DeleteCLAManager {
+			keep, keepErr := s.keepsCLAManagerScope(ctx, companyModel.CompanyExternalID, signature, foundationSFID, signedAtFoundation, mgr)
+			if keepErr != nil {
+				log.WithFields(f).WithError(keepErr).Warnf("unable to check the other CCLAs of organization: %s - revoking the %s role of manager: %s", org.ID, utils.CLAManagerRole, mgr)
+			}
+			if keep {
+				log.WithFields(f).Infof("user: %s still manages another CCLA with the same scope - keeping the %s role", mgr, utils.CLAManagerRole)
+				continue
+			}
 		}
 		if signedAtFoundation {
 			if action == AddCLAManager {

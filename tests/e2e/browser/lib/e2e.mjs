@@ -129,6 +129,37 @@ export async function shot(page, name) {
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 export const bodyText = async (page) => squash(await page.locator('body').innerText().catch(() => ''));
+// Self Serve CLAs page: the profile layout (agreement-row-*, my-clas-*) and the account layout (account-clas-*)
+const tid = (...ids) => ids.map((id) => `[data-testid="${id}"]`).join(', ');
+export const clasPage = {
+  rows: '[data-testid^="agreement-row-"]:not([data-testid^="agreement-row-actions-"]), [data-testid="account-clas-table"] [data-testid="ui-table-row"]',
+  row: (id) => `[data-testid="agreement-row-${id}"], [data-testid="ui-table-row"]:has([data-testid="account-clas-project-${id}"])`,
+  error: tid('my-clas-error', 'account-clas-error'),
+  empty: '[data-testid^="my-clas-empty"], [data-testid="account-clas-empty"]',
+  sign: tid('sign-cla-action', 'account-clas-sign', 'account-clas-empty-sign'),
+  signDialog: tid('cla-group-select-dialog', 'account-sign-cla-dialog'),
+  groupSearch: tid('cla-group-select-search', 'account-sign-cla-search'),
+  groupResults: tid('cla-group-select-results', 'account-sign-cla-results'),
+  group: (id) => tid(`cla-group-select-${id}`, `account-sign-cla-option-${id}`),
+  groupContinue: tid('cla-group-select-continue', 'account-sign-cla-continue'),
+  contractStep: tid('sign-contract-type-select-dialog', 'account-sign-cla-contract-type'),
+  contractCorporate: tid('account-sign-cla-contract-corporate'),
+  contractIndividual: tid('account-sign-cla-contract-individual'),
+  contractContinue: tid('sign-contract-type-select-continue', 'account-sign-cla-contract-continue'),
+  identityStep: tid('sign-identity-select-dialog', 'account-sign-cla-identities'),
+  identity: (githubId) => tid(`sign-identity-select-github-${githubId}`, `account-sign-cla-identity-${githubId}`),
+  identities: '[data-testid^="sign-identity-select-github-"], [data-testid^="account-sign-cla-identity-"]:not([data-testid$="-cancel"]):not([data-testid$="-continue"]):not([data-testid$="-link"]):not([data-testid$="-empty"])',
+  identityContinue: tid('sign-identity-select-continue', 'account-sign-cla-identity-continue'),
+};
+// waits until the CLAs page shows its rows, its empty state or its error
+export const clasPageReady = (page, timeout = 90000) => page.locator(`${clasPage.rows}, ${clasPage.error}, ${clasPage.empty}`).first().waitFor({ timeout }).catch(() => {});
+// clicks a control whose test id sits on the button or on its wrapper
+export async function press(locator) {
+  const target = locator.first();
+  const inner = target.locator('button').first();
+  if (await inner.count()) await inner.click();
+  else await target.click();
+}
 export const hideOverlays = (page) => page.addStyleTag({
   content: '#transcend-consent-manager,.osano-cm-window,.osano-cm-dialog,#onetrust-consent-sdk{display:none!important;pointer-events:none!important}',
 }).catch(() => {});
