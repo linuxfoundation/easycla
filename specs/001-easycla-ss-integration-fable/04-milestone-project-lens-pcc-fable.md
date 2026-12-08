@@ -32,12 +32,14 @@ flowchart LR
 
 | v1 role on the project | EasyCLA rights |
 |---|---|
-| LF staff program roles: `project-manager`, `community-program-manager`, `lf-program-manager`, `cla-program-manager`, `formation-team` | Everything |
+| Program roles: `project-manager`, `community-program-manager`, `lf-program-manager`, `cla-program-manager`, `formation-team` | Everything |
 | `lf-executive`, `lf-admin`, `lf-operations` | Everything except invalidating an ICLA |
 | `admin` | Create and edit CLA Groups; read repositories, signatures and activity |
 | `viewer` | Read |
 
 Source: `acs-cli/services/11-cla-service.yaml`.
+
+The program roles are not LF staff only: ACS lists `project-manager` and `community-program-manager` as external roles, and people outside LF have managed repositories on some projects.
 
 Self Serve's Manage and View roles are a separate system and grant no EasyCLA rights in M4. A project admin added only in Self Serve sees no EasyCLA until they hold a v1 role.
 
@@ -66,7 +68,7 @@ Two things that are simpler than they look:
 
 | Rule | In M4 | Why |
 |---|---|---|
-| Only LF staff can create a CLA Group | Yes | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role create. It is one staff check the lens already has |
+| Only LF staff can create a CLA Group | Yes | Stakeholder decision. A planned difference from PCC, which also lets the `admin` role and program role holders outside LF staff create. It is one staff check the lens already has |
 | Each CLA Manager has an e-mail link | Yes | It is a `mailto:` link |
 | PDF downloads and CSV exports | LF staff only | PCC already limits almost all of them to LF staff; the lens limits all of them |
 | Invalidation e-mail to the contributor | Already there | EasyCLA sends it today |
