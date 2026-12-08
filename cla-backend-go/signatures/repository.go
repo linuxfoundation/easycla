@@ -499,6 +499,12 @@ func (repo repository) AddGithubOrganizationToApprovalList(ctx context.Context, 
 		"signatureID":          signatureID,
 		"GitHubOrganizationID": GitHubOrganizationID,
 	}
+	unlock, lockErr := repo.lockGitHubOrgApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
 	// get item from dynamoDB table
 	log.WithFields(f).Debugf("querying database for GitHub organization approval list using signatureID: %s", signatureID)
 
@@ -605,6 +611,12 @@ func (repo repository) DeleteGithubOrganizationFromApprovalList(ctx context.Cont
 		"signatureID":          signatureID,
 		"GitHubOrganizationID": GitHubOrganizationID,
 	}
+	unlock, lockErr := repo.lockGitHubOrgApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
 	// get item from dynamoDB table
 	result, err := repo.dynamoDBClient.GetItem(&dynamodb.GetItemInput{
 		TableName:      aws.String(repo.signatureTableName),
@@ -4547,6 +4559,8 @@ var (
 // ErrApprovalListLocked is returned when another update of the same approval lists did not finish in time
 var ErrApprovalListLocked = errors.New("another update of this approval list is still running - please try again")
 
+var errApprovalListNoSignature = errors.New("not found")
+
 // ErrApprovalListLockLost is returned when an update lost its lock before it wrote the lists
 var ErrApprovalListLockLost = errors.New("this approval list update took too long and another one replaced it - please try again")
 
@@ -4607,7 +4621,7 @@ func (repo repository) lockApprovalList(ctx context.Context, signatureID string)
 			return "", nil, getErr
 		}
 		if len(held.Item) == 0 {
-			return "", nil, fmt.Errorf("signature %s not found", signatureID)
+			return "", nil, fmt.Errorf("signature %s: %w", signatureID, errApprovalListNoSignature)
 		}
 		expired = ""
 		if lock := held.Item[approvalListLockColumn]; lock != nil {
@@ -4627,6 +4641,16 @@ func (repo repository) lockApprovalList(ctx context.Context, signatureID string)
 		case <-time.After(approvalListLockPoll):
 		}
 	}
+}
+
+// lockGitHubOrgApprovalList takes the approval list lock for a change of the GitHub organization list alone; a signature
+// that does not exist is left to the caller's own checks
+func (repo repository) lockGitHubOrgApprovalList(ctx context.Context, signatureID string) (func(), error) {
+	_, unlock, err := repo.lockApprovalList(ctx, signatureID)
+	if errors.Is(err, errApprovalListNoSignature) {
+		return func() {}, nil
+	}
+	return unlock, err
 }
 
 func (repo repository) unlockApprovalList(signatureID, mine string) {

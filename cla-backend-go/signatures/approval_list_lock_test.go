@@ -203,6 +203,36 @@ func TestUpdateApprovalListDoesNotWriteAfterItsLockWasTakenOver(t *testing.T) {
 	}
 }
 
+// the GitHub organization routes change one of the lists as well, so they take the same lock
+func TestGitHubOrgAllowlistWritersTakeTheApprovalListLock(t *testing.T) {
+	for name, write := range map[string]func(repo repository) error{
+		"add": func(repo repository) error {
+			_, err := repo.AddGithubOrganizationToApprovalList(context.Background(), readdCCLAID, "new-org", "manager-lf")
+			return err
+		},
+		"delete": func(repo repository) error {
+			_, err := repo.DeleteGithubOrganizationFromApprovalList(context.Background(), readdCCLAID, "new-org", "manager-lf")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, table := approvalListLockRepo(t)
+			approvalListLockTiming(t, 50*time.Millisecond, 5*time.Millisecond)
+			held := lockExpiring(time.Minute)
+			table.mu.Lock()
+			table.find(readdCCLAID)[approvalListLockColumn] = held
+			table.mu.Unlock()
+
+			require.ErrorIs(t, write(repo), ErrApprovalListLocked)
+
+			table.mu.Lock()
+			defer table.mu.Unlock()
+			assert.Empty(t, table.updates, "nothing is written while another update holds the lock")
+			assert.Equal(t, held, table.find(readdCCLAID)[approvalListLockColumn])
+		})
+	}
+}
+
 func TestUpdateApprovalListReleasesTheLockWhenTheUpdateFails(t *testing.T) {
 	repo, table := approvalListLockRepo(t)
 	table.failUpdateOf = readdCCLAID
