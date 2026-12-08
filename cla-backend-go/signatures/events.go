@@ -5,15 +5,32 @@ package signatures
 
 import (
 	"context"
+	"sync"
 
 	"github.com/linuxfoundation/easycla/cla-backend-go/events"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 )
 
+// approvalListEventWorkers bounds the events of one approval list update that are logged at the same time
+const approvalListEventWorkers = 10
+
 func (s service) createEventLogEntries(ctx context.Context, companyModel *models.Company, claGroupModel *models.ClaGroup, userModel *models.User, approvalList *models.ApprovalList, projectSFID string) {
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, approvalListEventWorkers)
+	logEvent := func(args *events.LogEventArgs) {
+		wg.Add(1)
+		limit <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-limit }()
+			s.eventsService.LogEventWithContext(ctx, args)
+		}()
+	}
+	defer wg.Wait()
+
 	for _, value := range approvalList.AddEmailApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -30,7 +47,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveEmailApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -47,7 +64,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.AddDomainApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -64,7 +81,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveDomainApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -81,7 +98,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.AddGithubUsernameApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -98,7 +115,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveGithubUsernameApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -115,7 +132,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.AddGithubOrgApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -132,7 +149,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveGithubOrgApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			CLAGroupID:    claGroupModel.ProjectID,
 			ProjectID:     claGroupModel.ProjectExternalID,
@@ -150,7 +167,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.AddGitlabUsernameApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -167,7 +184,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveGitlabUsernameApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -184,7 +201,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.AddGitlabOrgApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			ProjectID:     claGroupModel.ProjectExternalID,
 			ClaGroupModel: claGroupModel,
@@ -201,7 +218,7 @@ func (s service) createEventLogEntries(ctx context.Context, companyModel *models
 	}
 	for _, value := range approvalList.RemoveGitlabOrgApprovalList {
 		// Send an event
-		s.eventsService.LogEventWithContext(ctx, &events.LogEventArgs{
+		logEvent(&events.LogEventArgs{
 			EventType:     events.ClaApprovalListUpdated,
 			CLAGroupID:    claGroupModel.ProjectID,
 			ProjectID:     claGroupModel.ProjectExternalID,

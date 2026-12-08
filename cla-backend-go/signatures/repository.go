@@ -3831,6 +3831,17 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	signatureID := cclaSignature.SignatureID
 
+	unlock, lockErr := repo.lockApprovalList(ctx, signatureID)
+	if lockErr != nil {
+		log.WithFields(f).WithError(lockErr).Warnf("unable to lock the approval lists of signature: %s", signatureID)
+		return nil, lockErr
+	}
+	defer unlock()
+	if storedErr := repo.loadStoredApprovalLists(ctx, cclaSignature); storedErr != nil {
+		log.WithFields(f).WithError(storedErr).Warnf("unable to read the approval lists of signature: %s", signatureID)
+		return nil, storedErr
+	}
+
 	// Get CLA Manager
 	var cclaManagers []ClaManagerInfoParams
 	for i := range cclaSignature.SignatureACL {
@@ -4520,6 +4531,112 @@ func (repo repository) UpdateApprovalList(ctx context.Context, claManager *model
 
 	// Just grab and use the first one - need to figure out conflict resolution if more than one
 	return updatedSig, nil
+}
+
+// approvalListLockColumn holds, while an approval list update of the CCLA runs, the time its lock expires
+const approvalListLockColumn = "approval_list_lock"
+
+var (
+	approvalListLockTTL  = 90 * time.Second
+	approvalListLockWait = 20 * time.Second
+	approvalListLockPoll = 200 * time.Millisecond
+)
+
+// ErrApprovalListLocked is returned when another update of the same approval lists did not finish in time
+var ErrApprovalListLocked = errors.New("another update of this approval list is still running - please try again")
+
+// lockApprovalList lets one approval list update of a CCLA run at a time: an update writes whole lists computed from what
+// it read, so of two that overlap one is lost (easycla#5363). A lock that was never released expires on its own.
+func (repo repository) lockApprovalList(ctx context.Context, signatureID string) (func(), error) {
+	key := map[string]*dynamodb.AttributeValue{"signature_id": {S: aws.String(signatureID)}}
+	names := map[string]*string{"#ID": aws.String("signature_id"), "#L": aws.String(approvalListLockColumn)}
+	deadline := time.Now().Add(approvalListLockWait)
+	expired := ""
+	for {
+		mine := strconv.FormatInt(time.Now().Add(approvalListLockTTL).UnixNano(), 10)
+		condition := "attribute_exists(#ID) AND attribute_not_exists(#L)"
+		values := map[string]*dynamodb.AttributeValue{":mine": {S: aws.String(mine)}}
+		if expired != "" {
+			condition = "attribute_exists(#ID) AND #L = :expired"
+			values[":expired"] = &dynamodb.AttributeValue{S: aws.String(expired)}
+		}
+		_, lockErr := repo.dynamoDBClient.UpdateItemWithContext(ctx, &dynamodb.UpdateItemInput{
+			TableName:                 aws.String(repo.signatureTableName),
+			Key:                       key,
+			ExpressionAttributeNames:  names,
+			ExpressionAttributeValues: values,
+			UpdateExpression:          aws.String("SET #L = :mine"),
+			ConditionExpression:       aws.String(condition),
+		})
+		if lockErr == nil {
+			return func() { repo.unlockApprovalList(signatureID, mine) }, nil
+		}
+		if aerr, ok := lockErr.(awserr.Error); !ok || aerr.Code() != dynamodb.ErrCodeConditionalCheckFailedException {
+			return nil, lockErr
+		}
+		held, getErr := repo.dynamoDBClient.GetItemWithContext(ctx, &dynamodb.GetItemInput{
+			TableName:                aws.String(repo.signatureTableName),
+			Key:                      key,
+			ExpressionAttributeNames: names,
+			ProjectionExpression:     aws.String("#ID, #L"),
+			ConsistentRead:           aws.Bool(true),
+		})
+		if getErr != nil {
+			return nil, getErr
+		}
+		if len(held.Item) == 0 {
+			return nil, fmt.Errorf("signature %s not found", signatureID)
+		}
+		expired = ""
+		if lock := held.Item[approvalListLockColumn]; lock != nil {
+			if until, parseErr := strconv.ParseInt(aws.StringValue(lock.S), 10, 64); parseErr != nil || until < time.Now().UnixNano() {
+				expired = aws.StringValue(lock.S)
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil, ErrApprovalListLocked
+		}
+		if expired != "" {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(approvalListLockPoll):
+		}
+	}
+}
+
+func (repo repository) unlockApprovalList(signatureID, mine string) {
+	_, err := repo.dynamoDBClient.UpdateItem(&dynamodb.UpdateItemInput{
+		TableName:                 aws.String(repo.signatureTableName),
+		Key:                       map[string]*dynamodb.AttributeValue{"signature_id": {S: aws.String(signatureID)}},
+		ExpressionAttributeNames:  map[string]*string{"#L": aws.String(approvalListLockColumn)},
+		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{":mine": {S: aws.String(mine)}},
+		UpdateExpression:          aws.String("REMOVE #L"),
+		ConditionExpression:       aws.String("#L = :mine"),
+	})
+	if err != nil {
+		log.WithField("signatureID", signatureID).WithError(err).Warn("unable to release the approval list lock - it expires on its own")
+	}
+}
+
+// loadStoredApprovalLists replaces the approval lists of sig with a strongly consistent read of its row
+func (repo repository) loadStoredApprovalLists(ctx context.Context, sig *models.Signature) error {
+	stored, err := repo.GetItemSignatureConsistent(ctx, sig.SignatureID)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		return fmt.Errorf("signature %s not found", sig.SignatureID)
+	}
+	sig.EmailApprovalList = utils.GetNilSliceIfEmpty(stored.EmailApprovalList)
+	sig.DomainApprovalList = utils.GetNilSliceIfEmpty(stored.EmailDomainApprovalList)
+	sig.GithubUsernameApprovalList = utils.GetNilSliceIfEmpty(stored.GitHubUsernameApprovalList)
+	sig.GithubOrgApprovalList = utils.GetNilSliceIfEmpty(stored.GitHubOrgApprovalList)
+	sig.GitlabUsernameApprovalList = utils.GetNilSliceIfEmpty(stored.GitlabUsernameApprovalList)
+	sig.GitlabOrgApprovalList = utils.GetNilSliceIfEmpty(stored.GitlabOrgApprovalList)
+	return nil
 }
 
 type approvalTableUpdatesKey struct{}
@@ -5355,6 +5472,11 @@ func (repo repository) removeColumn(ctx context.Context, signatureID, columnName
 	updatedSig, sigErr := repo.GetSignature(ctx, signatureID)
 	if sigErr != nil {
 		return nil, sigErr
+	}
+	if updatedSig != nil {
+		if storedErr := repo.loadStoredApprovalLists(ctx, updatedSig); storedErr != nil {
+			return nil, storedErr
+		}
 	}
 
 	return updatedSig, nil
