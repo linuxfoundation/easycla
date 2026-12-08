@@ -40,6 +40,7 @@ func TestCompanyReferencePathValidation(t *testing.T) {
 		"approveCLAManagerRequest":              false,
 		"denyCLAManagerRequest":                 false,
 		"createCLAManager":                      false,
+		"createInitialCLAManager":               false,
 		"deleteCLAManager":                      false,
 		"deleteCompanyByID":                     false,
 		"getCompanyProjectContributors":         false,

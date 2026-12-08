@@ -97,6 +97,7 @@ func optionalSSMKeys(stage string) []string {
 		fmt.Sprintf("cla-sss-required-%s", stage),
 		fmt.Sprintf("cla-sss-enabled-%s", stage),
 		fmt.Sprintf("cla-ss-trusted-client-ids-%s", stage),
+		fmt.Sprintf("cla-ss-first-manager-client-ids-%s", stage),
 		fmt.Sprintf("cla-member-service-base-url-%s", stage),
 		fmt.Sprintf("cla-member-service-auth0-audience-%s", stage),
 		fmt.Sprintf("cla-org-lens-base-%s", stage),
@@ -373,11 +374,16 @@ func loadSSMConfig(awsSession *session.Session, stage string) (Config, error) { 
 	return config, nil
 }
 
-// loadOptionalSelfServeConfig fetches the comma-separated allow-list of trusted LFX Self Serve
-// Auth0 client IDs without aborting startup when the key is missing, so the SSM parameter can
-// be provisioned independently of this code being deployed.
+// loadOptionalSelfServeConfig fetches the comma-separated allow-lists of trusted LFX Self Serve
+// Auth0 client IDs without aborting startup when a key is missing, so each SSM parameter can
+// be provisioned independently of this code being deployed. The first-manager list is separate
+// so enabling that route does not also switch My CLAs and Self Serve signing to trusted mode.
 func loadOptionalSelfServeConfig(ssmClient ssmParameterReader, stage string, config *Config, f logrus.Fields) {
-	key := fmt.Sprintf("cla-ss-trusted-client-ids-%s", stage)
+	config.SelfServe.TrustedClientIDs = loadOptionalClientIDs(ssmClient, fmt.Sprintf("cla-ss-trusted-client-ids-%s", stage), f)
+	config.SelfServe.FirstManagerClientIDs = loadOptionalClientIDs(ssmClient, fmt.Sprintf("cla-ss-first-manager-client-ids-%s", stage), f)
+}
+
+func loadOptionalClientIDs(ssmClient ssmParameterReader, key string, f logrus.Fields) []string {
 	out, err := ssmClient.GetParameter(&ssm.GetParameterInput{
 		Name:           aws.String(key),
 		WithDecryption: aws.Bool(false),
@@ -390,14 +396,15 @@ func loadOptionalSelfServeConfig(ssmClient ssmParameterReader, stage string, con
 			// than aborting every lambda that loads config
 			log.WithFields(f).WithError(err).Warnf("unable to read the SSM key %s - the trusted Self Serve caller path stays disabled", key)
 		}
-		return
+		return nil
 	}
 	if out.Parameter == nil || out.Parameter.Value == nil {
-		return
+		return nil
 	}
 
-	config.SelfServe.TrustedClientIDs = parseTrustedClientIDs(*out.Parameter.Value)
-	log.WithFields(f).Debugf("loaded %d trusted Self Serve client ID(s) from the SSM key %s", len(config.SelfServe.TrustedClientIDs), key)
+	clientIDs := parseTrustedClientIDs(*out.Parameter.Value)
+	log.WithFields(f).Debugf("loaded %d trusted Self Serve client ID(s) from the SSM key %s", len(clientIDs), key)
+	return clientIDs
 }
 
 func isParameterNotFound(err error) bool {

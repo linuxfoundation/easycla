@@ -40,6 +40,11 @@ type fakeWriteOpsService struct {
 	calls int
 }
 
+func (f *fakeWriteOpsService) CreateInitialCLAManager(_ context.Context, _ *auth.User, _ string, _ cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse) {
+	f.calls++
+	return nil, nil
+}
+
 func (f *fakeWriteOpsService) CreateCLAManager(_ context.Context, _ *auth.User, _ string, _ cla_manager.CreateCLAManagerParams, _ string) (*models.CompanyClaManager, *models.ErrorResponse) {
 	f.calls++
 	return &models.CompanyClaManager{}, nil
@@ -219,7 +224,7 @@ func TestClaManagerWriteHandlersSanctionsGate(t *testing.T) {
 				companyService := &fakeV1CompanyService{company: cc.company}
 				pcgRepo := &fakePCGRepoWithProjects{fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}}
 				userRepo := &fakeEasyCLAUserRepo{}
-				Configure(api, service, companyService, "", "", pcgRepo, userRepo)
+				Configure(api, service, companyService, "", "", pcgRepo, userRepo, disabledCallerVerifier{})
 
 				status, body, headers := callWriteOp(t, api, op, authUserForOp[op])
 
@@ -265,7 +270,7 @@ func TestClaManagerCompanyLookupFailureFailsClosed(t *testing.T) {
 				companyService := &fakeV1CompanyService{company: lc.company, err: lc.err}
 				pcgRepo := &fakePCGRepoWithProjects{fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}}
 				userRepo := &fakeEasyCLAUserRepo{}
-				Configure(api, service, companyService, "", "", pcgRepo, userRepo)
+				Configure(api, service, companyService, "", "", pcgRepo, userRepo, disabledCallerVerifier{})
 
 				var authUser *auth.User
 				if op != opInviteAdmin {

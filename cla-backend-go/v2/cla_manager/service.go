@@ -76,6 +76,15 @@ var (
 
 const pendingRequestStatus = "pending"
 
+// Refusal messages carry no address or name: they reach logs and the caller alike
+const (
+	userNeedsUsernameMsg            = "user needs to update account with username"
+	userHasNoLFLoginMsg             = "user has no LF Login account. User can be added as CLA Manager after LF Login is created"
+	userLookupFailedMsg             = "unable to look up the user in the user service"
+	initialSignatureLookupFailedMsg = "unable to look up the signed corporate CLA"
+	initialACLLookupFailedMsg       = "unable to read the CLA Managers stored on the corporate CLA"
+)
+
 const (
 	// used for filtering when fetching contributor email
 	excludedNoReplyEmails = "noreply.github.com"
@@ -97,6 +106,7 @@ type service struct {
 // Service interface
 type Service interface {
 	CreateCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams, authUsername string) (*models.CompanyClaManager, *models.ErrorResponse)
+	CreateInitialCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse)
 	DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse
 	InviteCompanyAdmin(ctx context.Context, contactAdmin bool, companyID string, projectID string, userEmail string, name string, contributor *v1User.User, pullRequestURL string) ([]*models.ClaManagerDesignee, error)
 	CreateCLAManagerDesignee(ctx context.Context, companyID string, projectID string, userEmail string) (*models.ClaManagerDesignee, error)
@@ -148,7 +158,6 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 		"companyID":      params.CompanyID,
 		"authUsername":   authUsername,
 		"xUserName":      params.XUSERNAME,
-		"xEmail":         params.XEMAIL,
 	}
 
 	// Search for Company by internal ID
@@ -183,20 +192,27 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 		msg := fmt.Sprintf("Failed to get Lfx User with username : %s ", authUsername)
 		log.WithFields(f).Warn(msg)
 	}
-	user, userErr := userServiceClient.SearchUsersByEmail(params.Body.UserEmail.String())
+	user, userErr := userServiceClient.SearchUsersByEmailContext(ctx, params.Body.UserEmail.String())
 
 	// Check for potential user with no username
 	if user != nil && user.Username == "" {
-		msg := fmt.Sprintf("User %s needs to update account with username", params.Body.UserEmail.String())
 		return nil, &models.ErrorResponse{
-			Message: msg,
+			Message: userNeedsUsernameMsg,
 			Code:    "400",
 		}
 	}
 
+	if userErr != nil && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+		log.WithFields(f).WithError(userErr).Warn(userLookupFailedMsg)
+		return nil, &models.ErrorResponse{
+			Message: userLookupFailedMsg,
+			Code:    InternalServerError,
+		}
+	}
+
 	if userErr != nil {
-		msg := fmt.Sprintf("User %s has no LF Login account. User can be added as CLA Manager after LF Login is created", params.Body.UserEmail.String())
-		log.WithFields(f).Warn(msg)
+		msg := userHasNoLFLoginMsg
+		log.WithFields(f).WithError(userErr).Warn(msg)
 		return nil, &models.ErrorResponse{
 			Message: msg,
 			Code:    "400",
@@ -259,6 +275,49 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 	}
 
 	return claCompanyManager, nil
+}
+
+// CreateInitialCLAManager adds the first CLA Manager to a signed CCLA whose stored ACL is empty. Call it only
+// after the handler has verified a trusted caller: no CLA Manager exists to approve the addition, so the
+// caller's own company edit check is the only authorization.
+func (s *service) CreateInitialCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse) {
+	f := logrus.Fields{
+		"functionName":   "cla_manager.service.CreateInitialCLAManager",
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+		"companyID":      params.CompanyID,
+		"projectSFID":    params.ProjectSFID,
+		"claGroupID":     claGroupID,
+	}
+
+	signed := true
+	approved := true
+	pageSize := int64(5)
+	sigModel, sigErr := s.signatureService.GetProjectCompanySignature(ctx, params.CompanyID, claGroupID, &signed, &approved, nil, &pageSize)
+	if sigErr != nil {
+		log.WithFields(f).WithError(sigErr).Warn(initialSignatureLookupFailedMsg)
+		return nil, &models.ErrorResponse{Message: initialSignatureLookupFailedMsg, Code: InternalServerError}
+	}
+	if sigModel == nil {
+		msg := fmt.Sprintf("no signed corporate CLA found for company %s and project %s", params.CompanyID, params.ProjectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+	f["signatureID"] = sigModel.SignatureID
+
+	// The stored list, not sigModel.SignatureACL: loading drops entries whose user no longer resolves, so a
+	// CCLA whose managers cannot be looked up would read as having none
+	storedACL, aclErr := s.signatureService.GetSignatureACL(ctx, sigModel.SignatureID)
+	if aclErr != nil {
+		log.WithFields(f).WithError(aclErr).Warn(initialACLLookupFailedMsg)
+		return nil, &models.ErrorResponse{Message: initialACLLookupFailedMsg, Code: InternalServerError}
+	}
+	if len(storedACL) > 0 {
+		msg := fmt.Sprintf("corporate CLA for project %s already has CLA managers", params.ProjectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: Conflict}
+	}
+
+	return s.CreateCLAManager(ctx, authUser, claGroupID, params, authUser.UserName)
 }
 
 func (s *service) DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse {
@@ -1434,8 +1493,8 @@ func (s *service) isSigned(ctx context.Context, companyModel *v1Models.Company, 
 
 // buildErrorMessage helper function to build an error message
 func buildErrorMessage(errPrefix string, claGroupID string, params cla_manager.CreateCLAManagerParams, err error) string {
-	return fmt.Sprintf("%s - problem creating new CLA Manager Request using company ID: %s, project ID: %s, first name: %s, last name: %s, user email: %s, error: %+v",
-		errPrefix, params.CompanyID, claGroupID, *params.Body.FirstName, *params.Body.LastName, *params.Body.UserEmail, err)
+	return fmt.Sprintf("%s - problem creating new CLA Manager Request using company ID: %s, project ID: %s, error: %+v",
+		errPrefix, params.CompanyID, claGroupID, err)
 }
 
 func companyV1toV2(v1CompanyModel *v1Models.Company) *models.Company {

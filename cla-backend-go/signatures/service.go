@@ -68,6 +68,7 @@ type SignatureService interface {
 	DeleteGithubOrganizationFromApprovalList(ctx context.Context, signatureID string, approvalListParams models.GhOrgAllowlist, githubAccessToken, lfUsername string) ([]models.GithubOrg, error)
 	UpdateApprovalList(ctx context.Context, authUser *auth.User, claGroupModel *models.ClaGroup, companyModel *models.Company, claGroupID string, params *models.ApprovalList, projectSFID string) (*models.Signature, error)
 
+	GetSignatureACL(ctx context.Context, signatureID string) ([]string, error)
 	AddCLAManager(ctx context.Context, signatureID, claManagerID string) (*models.Signature, error)
 	RemoveCLAManager(ctx context.Context, ignatureID, claManagerID string) (*models.Signature, error)
 
@@ -1208,6 +1209,12 @@ func (s service) InvalidateProjectRecords(ctx context.Context, projectID, note s
 	}
 
 	return len(result.Signatures), nil
+}
+
+// GetSignatureACL returns the stored signature ACL usernames, unresolved entries included; nil when the
+// record or its signature_acl attribute is absent
+func (s service) GetSignatureACL(ctx context.Context, signatureID string) ([]string, error) {
+	return s.repo.GetSignatureACL(ctx, signatureID)
 }
 
 // AddCLAManager adds the specified manager to the signature ACL list
