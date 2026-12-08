@@ -103,9 +103,10 @@ export async function handOffToConsole(session, identity, { groupId, groupName, 
   await page.goto(`${SS}/profile/clas`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(6000);
   await e2e.hideOverlays(page);
-  const signAction = page.getByTestId('sign-cla-action');
+  const { clasPage } = e2e;
+  const signAction = page.locator(clasPage.sign).first();
   await signAction.waitFor({ state: 'visible', timeout: 60000 });
-  const gdlg = page.getByTestId('cla-group-select-dialog');
+  const gdlg = page.locator(clasPage.signDialog).first();
   for (let i = 0; i < 3 && !(await gdlg.isVisible().catch(() => false)); i++) {
     await e2e.hideOverlays(page);
     await signAction.click().catch(() => {});
@@ -115,41 +116,43 @@ export async function handOffToConsole(session, identity, { groupId, groupName, 
     await e2e.shot(page, 'picker-missing');
     throw new Error('the CLA group picker did not open after clicking Sign CLA');
   }
-  const search = page.getByTestId('cla-group-select-search').locator('input').first();
+  const searchBox = page.locator(clasPage.groupSearch).first();
+  const search = (await searchBox.locator('input').count()) ? searchBox.locator('input').first() : searchBox;
   await search.click();
   await search.pressSequentially(groupName, { delay: 60 });
   await sleep(5000);
   await e2e.shot(page, 'picker-results');
-  const results = page.getByTestId('cla-group-select-results');
+  const results = page.locator(clasPage.groupResults).first();
   const picker = squash(await results.innerText().catch(() => 'NONE')).slice(0, 300);
-  await results.getByTestId(`cla-group-select-${groupId}`).click();
+  await results.locator(clasPage.group(groupId)).first().click();
   await sleep(1000);
-  await page.getByTestId('cla-group-select-continue').locator('button').click();
+  await e2e.press(page.locator(clasPage.groupContinue));
   let state = 'none';
   for (let i = 0; i < 20 && state === 'none'; i++) {
     await sleep(1500);
-    if (await page.getByTestId('sign-contract-type-select-dialog').isVisible().catch(() => false)) state = 'contract';
-    else if (await page.getByTestId('sign-identity-select-dialog').isVisible().catch(() => false)) state = 'identity';
+    if (await page.locator(clasPage.contractStep).first().isVisible().catch(() => false)) state = 'contract';
+    else if (await page.locator(clasPage.identityStep).first().isVisible().catch(() => false)) state = 'identity';
   }
   await e2e.shot(page, 'picker-post-continue');
   if (state === 'none') throw new Error(`neither the contract-type nor the identity dialog appeared after the group pick (results: ${picker})`);
   if (state === 'contract') {
-    const tdlg = page.getByTestId('sign-contract-type-select-dialog');
-    const card = tdlg.locator('label, [class*="card"], [role="radio"], li').filter({ hasText: contract }).first();
+    const tdlg = page.locator(clasPage.contractStep).first();
+    const choice = page.locator(contract.test('individual icla') ? clasPage.contractIndividual : clasPage.contractCorporate).first();
+    const card = (await choice.count()) ? choice : tdlg.locator('label, [class*="card"], [role="radio"], li').filter({ hasText: contract }).first();
     if (await card.count()) await card.click();
     await sleep(800);
-    await tdlg.getByTestId('sign-contract-type-select-continue').locator('button').click();
-    await page.getByTestId('sign-identity-select-dialog').waitFor({ state: 'visible', timeout: 20000 });
+    await e2e.press(page.locator(clasPage.contractContinue));
+    await page.locator(clasPage.identityStep).first().waitFor({ state: 'visible', timeout: 20000 });
   }
-  const idlg = page.getByTestId('sign-identity-select-dialog');
+  const idlg = page.locator(clasPage.identityStep).first();
   const idText = squash(await idlg.innerText()).slice(0, 300);
-  const gh = idlg.getByTestId(`sign-identity-select-github-${githubId}`);
+  const gh = page.locator(clasPage.identity(githubId)).first();
   if (githubId && (await gh.count())) await gh.click();
-  else await idlg.locator('[data-testid^="sign-identity-select-"]').filter({ hasText: /github/i }).first().click();
+  else await page.locator(clasPage.identities).filter({ hasText: /github/i }).first().click();
   await sleep(800);
   await e2e.shot(page, 'identity-dialog');
   tracker.reset();
-  await idlg.getByTestId('sign-identity-select-continue').locator('button').click();
+  await e2e.press(page.locator(clasPage.identityContinue));
   // SS -> (SSO again?) -> contributor console
   await page.waitForURL((u) => u.hostname === consoleHost || e2e.isAuth0Host(u.hostname), { timeout: 90000 });
   if (e2e.isAuth0Host(new URL(page.url()).hostname)) {
@@ -214,9 +217,9 @@ export async function exitConsole(session) {
 export async function meLensRow(session, id) {
   const { page } = session;
   await page.goto(`${SS}/profile/clas`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  await page.locator('[data-testid^="agreement-row-"]:not([data-testid^="agreement-row-actions-"]), [data-testid="my-clas-error"], [data-testid^="my-clas-empty"]').first().waitFor({ timeout: 90000 }).catch(() => {});
+  await e2e.clasPageReady(page);
   await e2e.hideOverlays(page);
-  return squash(await page.getByTestId(`agreement-row-${id}`).innerText({ timeout: 30000 }).catch(() => 'NOT RENDERED')).slice(0, 200);
+  return squash(await page.locator(e2e.clasPage.row(id)).first().innerText({ timeout: 30000 }).catch(() => 'NOT RENDERED')).slice(0, 200);
 }
 
 // ---- DocuSign sandbox (dev only; the guard aborts every DocuSign host unless launch({allowDocusign}) on dev) ----
