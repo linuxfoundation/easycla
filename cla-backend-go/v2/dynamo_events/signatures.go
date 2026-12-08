@@ -544,11 +544,11 @@ func (s *service) keepsCLAManagerScope(ctx context.Context, companySFID string, 
 			if ccla.SignatureID == signature.SignatureID || !claGroupIDs.Include(ccla.ProjectID) {
 				continue
 			}
-			acl, err := s.signatureRepo.GetSignatureACL(ctx, ccla.SignatureID)
+			stored, err := s.signatureRepo.GetItemSignatureConsistent(ctx, ccla.SignatureID)
 			if err != nil {
 				return false, err
 			}
-			if utils.StringInSlice(mgr, acl) {
+			if stored != nil && stored.SignatureSigned && stored.SignatureApproved && utils.StringInSlice(mgr, stored.SignatureACL) {
 				return true, nil
 			}
 		}
@@ -634,8 +634,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 		if action == DeleteCLAManager {
 			keep, keepErr := s.keepsCLAManagerScope(ctx, companyModel.CompanyExternalID, signature, foundationSFID, signedAtFoundation, mgr)
 			if keepErr != nil {
-				log.WithFields(f).WithError(keepErr).Warnf("unable to check the other CCLAs of organization: %s - nothing revoked for manager: %s", org.ID, mgr)
-				return keepErr
+				log.WithFields(f).WithError(keepErr).Warnf("unable to check the other CCLAs of organization: %s - revoking the %s role of manager: %s", org.ID, utils.CLAManagerRole, mgr)
 			}
 			if keep {
 				log.WithFields(f).Infof("user: %s still manages another CCLA with the same scope - keeping the %s role", mgr, utils.CLAManagerRole)

@@ -43,13 +43,13 @@ func addEmails(repo repository, emails ...string) (*models.Signature, error) {
 func storedEmails(table *fakeSignaturesTable) interface{} {
 	table.mu.Lock()
 	defer table.mu.Unlock()
-	return table.find("ccla-sig")[SignatureEmailApprovalListColumn]
+	return table.find(readdCCLAID)[SignatureEmailApprovalListColumn]
 }
 
 func storedLock(table *fakeSignaturesTable) interface{} {
 	table.mu.Lock()
 	defer table.mu.Unlock()
-	return table.find("ccla-sig")[approvalListLockColumn]
+	return table.find(readdCCLAID)[approvalListLockColumn]
 }
 
 func lockExpiring(in time.Duration) interface{} {
@@ -65,7 +65,7 @@ func TestUpdateApprovalListKeepsAnUpdateThatLandedAfterTheIndexRead(t *testing.T
 			return
 		}
 		once.Do(func() {
-			table.find("ccla-sig")[SignatureEmailApprovalListColumn] = fakeStringList("dave@corp.example", "other@corp.example")
+			table.find(readdCCLAID)[SignatureEmailApprovalListColumn] = fakeStringList("dave@corp.example", "other@corp.example")
 		})
 	}
 
@@ -109,7 +109,7 @@ func TestUpdateApprovalListWaitsForARunningUpdate(t *testing.T) {
 	repo, table := approvalListLockRepo(t)
 	approvalListLockTiming(t, 20*time.Second, 5*time.Millisecond)
 	table.mu.Lock()
-	table.find("ccla-sig")[approvalListLockColumn] = lockExpiring(time.Minute)
+	table.find(readdCCLAID)[approvalListLockColumn] = lockExpiring(time.Minute)
 	table.mu.Unlock()
 
 	done := make(chan error, 1)
@@ -126,8 +126,8 @@ func TestUpdateApprovalListWaitsForARunningUpdate(t *testing.T) {
 
 	// the running update writes its list and releases the lock
 	table.mu.Lock()
-	table.find("ccla-sig")[SignatureEmailApprovalListColumn] = fakeStringList("dave@corp.example", "other@corp.example")
-	delete(table.find("ccla-sig"), approvalListLockColumn)
+	table.find(readdCCLAID)[SignatureEmailApprovalListColumn] = fakeStringList("dave@corp.example", "other@corp.example")
+	delete(table.find(readdCCLAID), approvalListLockColumn)
 	table.mu.Unlock()
 
 	select {
@@ -146,7 +146,7 @@ func TestUpdateApprovalListTakesOverAnExpiredLock(t *testing.T) {
 			repo, table := approvalListLockRepo(t)
 			approvalListLockTiming(t, 20*time.Second, 5*time.Millisecond)
 			table.mu.Lock()
-			table.find("ccla-sig")[approvalListLockColumn] = lock
+			table.find(readdCCLAID)[approvalListLockColumn] = lock
 			table.mu.Unlock()
 
 			_, err := addEmails(repo, "erin@corp.example")
@@ -163,7 +163,7 @@ func TestUpdateApprovalListGivesUpWhenTheLockStaysHeld(t *testing.T) {
 	approvalListLockTiming(t, 50*time.Millisecond, 5*time.Millisecond)
 	held := lockExpiring(time.Minute)
 	table.mu.Lock()
-	table.find("ccla-sig")[approvalListLockColumn] = held
+	table.find(readdCCLAID)[approvalListLockColumn] = held
 	table.mu.Unlock()
 
 	updated, err := addEmails(repo, "erin@corp.example")
@@ -174,9 +174,38 @@ func TestUpdateApprovalListGivesUpWhenTheLockStaysHeld(t *testing.T) {
 	assert.Equal(t, held, storedLock(table), "the lock of the other update is left alone")
 }
 
+// an update that lost its lock (it ran longer than the lock lives and another one took over) writes nothing
+func TestUpdateApprovalListDoesNotWriteAfterItsLockWasTakenOver(t *testing.T) {
+	for name, params := range map[string]*models.ApprovalList{
+		"list write":     {AddEmailApprovalList: []string{"erin@corp.example"}},
+		"column removal": {RemoveEmailApprovalList: []string{"dave@corp.example"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, table := approvalListLockRepo(t)
+			other := lockExpiring(time.Minute)
+			var once sync.Once
+			table.beforeUpdate = func(item map[string]interface{}) {
+				if fakeItemString(item, "signature_id") == readdCCLAID {
+					once.Do(func() { item[approvalListLockColumn] = other })
+				}
+			}
+
+			updated, err := repo.UpdateApprovalList(context.Background(),
+				&models.User{LfUsername: "manager-lf"},
+				&models.ClaGroup{ProjectID: "cla-group-1", ProjectName: "My Project", Version: "v2"},
+				"company-1", params, &events.LogEventArgs{EventType: events.InvalidatedSignature})
+			require.Error(t, err)
+			assert.Nil(t, updated)
+
+			assert.Equal(t, fakeStringList("dave@corp.example"), storedEmails(table), "the lists are as the other update left them")
+			assert.Equal(t, other, storedLock(table), "the lock of the other update is left alone")
+		})
+	}
+}
+
 func TestUpdateApprovalListReleasesTheLockWhenTheUpdateFails(t *testing.T) {
 	repo, table := approvalListLockRepo(t)
-	table.failUpdateOf = "ccla-sig"
+	table.failUpdateOf = readdCCLAID
 
 	_, err := addEmails(repo, "erin@corp.example")
 	require.Error(t, err)
@@ -190,7 +219,7 @@ func TestUpdateApprovalListOfAMissingSignatureRow(t *testing.T) {
 	var once sync.Once
 	table.afterQuery = func(indexName string) {
 		if indexName == SignatureProjectReferenceIndex {
-			once.Do(func() { table.removeLocked("ccla-sig") })
+			once.Do(func() { table.removeLocked(readdCCLAID) })
 		}
 	}
 
@@ -199,5 +228,5 @@ func TestUpdateApprovalListOfAMissingSignatureRow(t *testing.T) {
 
 	table.mu.Lock()
 	defer table.mu.Unlock()
-	assert.Nil(t, table.find("ccla-sig"), "the lock does not create the row")
+	assert.Nil(t, table.find(readdCCLAID), "the lock does not create the row")
 }

@@ -22,6 +22,7 @@ import (
 	mockProject "github.com/linuxfoundation/easycla/cla-backend-go/project/mocks"
 	"github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups"
 	mockProjectsCLAGroups "github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups/mocks"
+	v1Signatures "github.com/linuxfoundation/easycla/cla-backend-go/signatures"
 	mockSignatures "github.com/linuxfoundation/easycla/cla-backend-go/signatures/mocks"
 	"github.com/linuxfoundation/easycla/cla-backend-go/token"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
@@ -43,6 +44,8 @@ const (
 type scopeCCLA struct {
 	id, companyID, claGroupID string
 	managers                  []string
+	// state of the row at the consistent read, which may differ from the listing
+	unsigned, unapproved, gone bool
 }
 
 // scopeRepos builds the lookups keepsCLAManagerScope reads: the company rows of the Account, their signed CCLAs
@@ -72,11 +75,14 @@ func scopeRepos(t *testing.T, companyIDs []string, foundationCLAGroups []string,
 			}
 			return listed, nil
 		}).AnyTimes()
-	sigs.EXPECT().GetSignatureACL(gomock.Any(), gomock.Any()).
-		DoAndReturn(func(_ context.Context, signatureID string) ([]string, error) {
+	sigs.EXPECT().GetItemSignatureConsistent(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, signatureID string) (*v1Signatures.ItemSignature, error) {
 			for _, ccla := range cclas {
 				if ccla.id == signatureID {
-					return ccla.managers, nil
+					if ccla.gone {
+						return nil, nil
+					}
+					return &v1Signatures.ItemSignature{SignatureID: ccla.id, SignatureSigned: !ccla.unsigned, SignatureApproved: !ccla.unapproved, SignatureACL: ccla.managers}, nil
 				}
 			}
 			return nil, fmt.Errorf("unexpected signature: %s", signatureID)
@@ -102,44 +108,53 @@ func TestKeepsCLAManagerScope(t *testing.T) {
 	}{
 		"foundation level: listed on a CCLA of another CLA Group of the foundation": {
 			companies:          []string{"company-1"},
-			cclas:              []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{"bob", scopeManager}}, {"ccla-b", "company-1", "group-b", []string{"bob"}}},
+			cclas:              []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{"bob", scopeManager}}, {id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: []string{"bob"}}},
 			signedAtFoundation: true,
 			want:               true,
 		},
 		"foundation level: listed on a CCLA of another company row of the Account": {
 			companies:          []string{"company-1", "company-2"},
-			cclas:              []scopeCCLA{{"ccla-b", "company-1", "group-b", nil}, {"ccla-c", "company-2", "group-a", []string{scopeManager}}},
+			cclas:              []scopeCCLA{{id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: nil}, {id: "ccla-c", companyID: "company-2", claGroupID: "group-a", managers: []string{scopeManager}}},
 			signedAtFoundation: true,
 			want:               true,
 		},
 		"foundation level: the other CCLA belongs to another foundation": {
 			companies:          []string{"company-1"},
-			cclas:              []scopeCCLA{{"ccla-x", "company-1", "group-elsewhere", []string{scopeManager}}, {"ccla-b", "company-1", "group-b", nil}},
+			cclas:              []scopeCCLA{{id: "ccla-x", companyID: "company-1", claGroupID: "group-elsewhere", managers: []string{scopeManager}}, {id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: nil}},
 			signedAtFoundation: true,
 		},
 		"foundation level: listed nowhere else": {
 			companies:          []string{"company-1"},
-			cclas:              []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{"bob"}}, {"ccla-b", "company-1", "group-b", []string{"bob"}}},
+			cclas:              []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{"bob"}}, {id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: []string{"bob"}}},
 			signedAtFoundation: true,
 		},
 		"the CCLA the manager was removed from does not count": {
 			companies:          []string{"company-1"},
-			cclas:              []scopeCCLA{{"ccla-b", "company-1", "group-b", []string{scopeManager}}},
+			cclas:              []scopeCCLA{{id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: []string{scopeManager}}},
+			signedAtFoundation: true,
+		},
+		"a listed CCLA that is no longer signed and approved does not count": {
+			companies: []string{"company-1"},
+			cclas: []scopeCCLA{
+				{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}, unsigned: true},
+				{id: "ccla-c", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}, unapproved: true},
+				{id: "ccla-d", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}, gone: true},
+			},
 			signedAtFoundation: true,
 		},
 		"only the exact username counts": {
 			companies:          []string{"company-1"},
-			cclas:              []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{"Alice", "alice2", "alic"}}},
+			cclas:              []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{"Alice", "alice2", "alic"}}},
 			signedAtFoundation: true,
 		},
 		"project level: listed on another CCLA of the same CLA Group": {
 			companies: []string{"company-1", "company-2"},
-			cclas:     []scopeCCLA{{"ccla-b", "company-1", "group-b", nil}, {"ccla-d", "company-2", "group-b", []string{scopeManager}}},
+			cclas:     []scopeCCLA{{id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: nil}, {id: "ccla-d", companyID: "company-2", claGroupID: "group-b", managers: []string{scopeManager}}},
 			want:      true,
 		},
 		"project level: a CCLA of another CLA Group has its own scope": {
 			companies: []string{"company-1"},
-			cclas:     []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{scopeManager}}, {"ccla-b", "company-1", "group-b", nil}},
+			cclas:     []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}}, {id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: nil}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -171,7 +186,8 @@ func TestKeepsCLAManagerScopeReportsLookupFailures(t *testing.T) {
 			mappings.EXPECT().GetProjectsIdsForFoundation(gomock.Any(), scopeFoundation).Return(nil, failing("mappings")).AnyTimes()
 			companies.EXPECT().GetCompaniesByExternalID(gomock.Any(), scopeAccount, true).Return(row, failing("companies")).AnyTimes()
 			sigs.EXPECT().GetCompanySignatures(gomock.Any(), gomock.Any(), gomock.Any(), false).Return(listed, failing("cclas")).AnyTimes()
-			sigs.EXPECT().GetSignatureACL(gomock.Any(), "ccla-a").Return([]string{scopeManager}, failing("acl")).AnyTimes()
+			sigs.EXPECT().GetItemSignatureConsistent(gomock.Any(), "ccla-a").
+				Return(&v1Signatures.ItemSignature{SignatureID: "ccla-a", SignatureSigned: true, SignatureApproved: true, SignatureACL: []string{scopeManager}}, failing("acl")).AnyTimes()
 			svc := service{companyRepo: companies, signatureRepo: sigs, projectsClaGroupRepo: mappings}
 
 			keep, err := svc.keepsCLAManagerScope(context.Background(), scopeAccount, removedFrom, scopeFoundation, true, scopeManager)
@@ -236,20 +252,27 @@ func TestRemovingACLAManagerKeepsAScopeAnotherCCLAShares(t *testing.T) {
 	for name, tc := range map[string]struct {
 		signedAtFoundation bool
 		others             []scopeCCLA
+		lookupFails        bool
 		wantRevoke         bool
 	}{
-		"foundation level, still on a CCLA of another CLA Group": {signedAtFoundation: true, others: []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{scopeManager}}}},
-		"foundation level, on no other CCLA":                     {signedAtFoundation: true, others: []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{"bob"}}}, wantRevoke: true},
-		"project level, still on another CCLA of the CLA Group":  {others: []scopeCCLA{{"ccla-d", "company-1", "group-b", []string{scopeManager}}}},
-		"project level, on no other CCLA":                        {others: []scopeCCLA{{"ccla-a", "company-1", "group-a", []string{scopeManager}}}, wantRevoke: true},
+		"foundation level, still on a CCLA of another CLA Group": {signedAtFoundation: true, others: []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}}}},
+		"foundation level, on no other CCLA":                     {signedAtFoundation: true, others: []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{"bob"}}}, wantRevoke: true},
+		"project level, still on another CCLA of the CLA Group":  {others: []scopeCCLA{{id: "ccla-d", companyID: "company-1", claGroupID: "group-b", managers: []string{scopeManager}}}},
+		"the other CCLAs cannot be checked: revoked as before":   {signedAtFoundation: true, others: []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}}}, lookupFails: true, wantRevoke: true},
+		"project level, on no other CCLA":                        {others: []scopeCCLA{{id: "ccla-a", companyID: "company-1", claGroupID: "group-a", managers: []string{scopeManager}}}, wantRevoke: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mu.Lock()
 			grantListings = 0
 			mu.Unlock()
-			svc, mappings := scopeRepos(t, []string{"company-1"}, []string{"group-a", "group-b"}, append([]scopeCCLA{{"ccla-b", "company-1", "group-b", nil}}, tc.others...))
+			svc, mappings := scopeRepos(t, []string{"company-1"}, []string{"group-a", "group-b"}, append([]scopeCCLA{{id: "ccla-b", companyID: "company-1", claGroupID: "group-b", managers: nil}}, tc.others...))
 			svc.companyService = scopeCompanyService{}
 			ctrl := gomock.NewController(t)
+			if tc.lookupFails {
+				companies := mockCompany.NewMockIRepository(ctrl)
+				companies.EXPECT().GetCompaniesByExternalID(gomock.Any(), scopeAccount, true).Return(nil, errors.New("lookup failed")).AnyTimes()
+				svc.companyRepo = companies
+			}
 			projects := mockProject.NewMockService(ctrl)
 			projects.EXPECT().SignedAtFoundationLevel(gomock.Any(), scopeFoundation).Return(tc.signedAtFoundation, nil)
 			svc.projectService = projects
