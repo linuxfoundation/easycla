@@ -65,3 +65,15 @@ properties:
     type: string
     description: the signature modified time
     example: '2019-05-03T18:59:13.082304+0000'
+  invalidatedAt:
+    type: string
+    description: when the ICLA was invalidated - only on records invalidated after this value was stored
+  invalidatedBy:
+    type: string
+    description: the username of who invalidated the ICLA - only on records invalidated after this value was stored
+  invalidationReason:
+    type: string
+    description: the reason given at the invalidation - only on records invalidated with a reason
+  invalidationNote:
+    type: string
+    description: the free-text note given at the invalidation - only on records invalidated with a note
