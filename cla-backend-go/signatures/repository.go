@@ -5748,7 +5748,7 @@ func (repo repository) GetClaGroupICLASignatures(ctx context.Context, claGroupID
 	expr, err := expression.NewBuilder().
 		WithKeyCondition(condition).
 		WithFilter(filter).
-		WithProjection(buildProjection()).
+		WithProjection(buildInvalidationAwareProjection()).
 		Build()
 	if err != nil {
 		log.WithFields(f).Warnf("error building expression for get cla group icla signatures, claGroupID: %s, error: %v",
@@ -5961,6 +5961,10 @@ func (repo repository) getIntermediateICLAResponse(f logrus.Fields, dbSignatures
 				UserDocusignName:       sig.UserDocusignName,
 				UserEmail:              sig.UserEmail,
 				UserName:               sig.UserName,
+				InvalidatedAt:          formatStoredTime(sig.DateInvalidated),
+				InvalidatedBy:          sig.InvalidatedBy,
+				InvalidationReason:     sig.InvalidationReason,
+				InvalidationNote:       sig.InvalidationNote,
 			},
 			SignatureReferenceID: sig.SignatureReferenceID,
 		})
