@@ -233,6 +233,7 @@ type Group struct {
 	Replayed     bool
 	ViaApex      bool
 	ViaCreate    bool
+	CreateSite   string
 	Suggested    string
 	Err          error
 	liveErr      error
@@ -290,6 +291,11 @@ func (g *Group) pinnedOld(row *Row) string {
 		return row.RawExternalID
 	}
 	return g.OldID
+}
+
+// createWebsite is the website a create row sends: the reviewer's when the mapping row has one, else the organization's own.
+func (g *Group) createWebsite() string {
+	return firstNonEmpty(g.CreateSite, g.Website())
 }
 
 // Website is the org-service website of the group's organization ("" when unknown).

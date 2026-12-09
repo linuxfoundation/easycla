@@ -242,7 +242,7 @@ func replayGroups(ctx context.Context, deps Deps, inv *Inventory, state *State) 
 func classify(ctx context.Context, deps Deps, g *Group, mapping *Mapping, shared SharedDomains, opts Options) {
 	switch g.Shape {
 	case ShapeEmpty, ShapeOther:
-		classifyRowTargeted(g, mapping)
+		classifyRowTargeted(deps, g, mapping, shared)
 		return
 	case ShapeSFID:
 		if len(g.Aliases) > 0 {
@@ -438,12 +438,21 @@ func lookupOrg(ctx context.Context, deps Deps, g *Group) {
 }
 
 // classifyRowTargeted routes an empty/malformed-id row: a mapping row keyed by the company id
-// (old_id = company_id) makes it a rewrite of that one row, anything else is manual.
-func classifyRowTargeted(g *Group, mapping *Mapping) {
+// (old_id = company_id) makes it a rewrite of that one row, anything else is manual. A create row
+// needs the reviewer's website: the row has no organization to take one from.
+func classifyRowTargeted(deps Deps, g *Group, mapping *Mapping, shared SharedDomains) {
 	newID, action, reason := mapping.Resolve(g.Key)
 	switch {
 	case action == ActionCreate && reason == "":
 		g.Route, g.ManualReason, g.Action = RouteManual, ReasonMissingWebsite, action
+		if g.CreateSite = mapping.CreateWebsite(g.Key); g.CreateSite == "" {
+			return
+		}
+		if _, created, gate := resolveCreate(deps, g, shared); gate != "" {
+			g.ManualReason = gate
+		} else {
+			g.Route, g.ManualReason, g.Action = RouteRewrite, "", created
+		}
 	case reason == ReasonNoMapping:
 		g.Route, g.ManualReason = RouteManual, "empty_external_id"
 		if g.Shape == ShapeOther {
@@ -505,6 +514,7 @@ func resolveNewID(ctx context.Context, deps Deps, g *Group, mapping *Mapping, sh
 		if mapReason != "" {
 			return "", mapAction, mapReason
 		}
+		g.CreateSite = mapping.CreateWebsite(g.OldID)
 		return resolveCreate(deps, g, shared)
 	}
 	if !opts.UseApex {
@@ -545,10 +555,10 @@ func resolveNewID(ctx context.Context, deps Deps, g *Group, mapping *Mapping, sh
 // resolveCreate plans an approved create row: the Account is created, and gets its id, at apply.
 func resolveCreate(deps Deps, g *Group, shared SharedDomains) (newID, action, reason string) {
 	if deps.Creator == nil {
-		g.Err = fmt.Errorf("create row for %s: %w", g.OldID, ErrNotConfigured)
+		g.Err = fmt.Errorf("create row for %s: %w", g.Key, ErrNotConfigured)
 		return "", ActionCreate, ReasonApexError
 	}
-	if _, gate := shared.Shared(g.Website()); gate != "" {
+	if _, gate := shared.Shared(g.createWebsite()); gate != "" {
 		return "", ActionCreate, gate
 	}
 	g.ViaApex, g.ViaCreate = true, true
@@ -559,6 +569,9 @@ func apexRequest(g *Group, dryRun bool) ApexRequest {
 	req := ApexRequest{Source: "EasyCLA", ExternalKey: g.OldID, DryRun: dryRun, Name: g.Rows[0].CompanyName}
 	if g.Org != nil {
 		req.Name, req.Website = firstNonEmpty(g.Org.Name, req.Name), g.Org.Website
+	}
+	if g.CreateSite != "" {
+		req.Website = g.CreateSite
 	}
 	for _, r := range g.Rows {
 		if r.CCLASignedOn != "" && (req.CCLASignedDate == "" || r.CCLASignedOn < req.CCLASignedDate) {
@@ -582,14 +595,14 @@ func (p *Plan) Print(w io.Writer) {
 		fmt.Fprintf(w, "PLAN register %s: POST /b2b_orgs {sfid:%s} (rows: %s)\n", g.OldID, g.OldID, strings.Join(g.CompanyIDs(), ","))
 	}
 	for _, g := range p.Rewrite {
-		if g.RowTargeted() {
-			fmt.Fprintf(w, "PLAN rewrite row %s (company_external_id %q) -> %s (%s): wait org-service; set company_external_id; POST /b2b_orgs {sfid:%s}\n",
-				g.Key, g.OldID, g.NewID, g.Action, g.NewID)
-			continue
-		}
 		newID := g.NewID
 		if g.ApexCreates() {
 			newID = "<new Account, id assigned by Apex at apply>"
+		}
+		if g.RowTargeted() {
+			fmt.Fprintf(w, "PLAN rewrite row %s (company_external_id %q) -> %s (%s): wait org-service; set company_external_id; POST /b2b_orgs {sfid:%s}\n",
+				g.Key, g.OldID, newID, g.Action, newID)
+			continue
 		}
 		fmt.Fprintf(w, "PLAN rewrite %s -> %s (%s): wait org-service; copy the EasyCLA role grants; rewrite %d row(s) %s; re-key events; delete old grants; POST /b2b_orgs {sfid:%s}\n",
 			g.OldID, newID, g.Action, len(g.Rows), strings.Join(g.CompanyIDs(), ","), newID)
@@ -851,9 +864,9 @@ func (r *runner) resolveApex(ctx context.Context) {
 		case err != nil:
 			g.Err = err
 		case g.ViaCreate && res.Action == ActionAmbiguous:
-			g.Err = fmt.Errorf("no Account created for %s: more than one Account matches its website; review them, then use the mapping row %s,<Account id>,matched,true", g.OldID, g.OldID)
+			g.Err = fmt.Errorf("no Account created for %s: more than one Account matches its website; review them, then use the mapping row %s,<Account id>,matched,true", g.Key, g.Key)
 		case g.NewID == "" && res.Action == ActionMatched:
-			g.Err = fmt.Errorf("no Account created for %s: Account %s already matches its website; review it, then use the mapping row %s,%s,matched,true", g.OldID, res.ID, g.OldID, res.ID)
+			g.Err = fmt.Errorf("no Account created for %s: Account %s already matches its website; review it, then use the mapping row %s,%s,matched,true", g.Key, res.ID, g.Key, res.ID)
 		case res.Action != g.Action || (g.NewID != "" && res.ID != g.NewID):
 			g.Err = fmt.Errorf("apex result changed between dry run (%s %s) and call (%s %s)", g.Action, g.NewID, res.Action, res.ID)
 		case g.NewID == "" && (!IsSFID(res.ID) || res.ID == g.OldID):

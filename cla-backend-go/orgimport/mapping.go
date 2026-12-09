@@ -25,12 +25,13 @@ const (
 	ActionMove      = "move"
 )
 
-// MappingRow is one old_id,new_id,action,approved line.
+// MappingRow is one old_id,new_id,action,approved line; Website is the optional website column of a create row.
 type MappingRow struct {
 	OldID    string
 	NewID    string
 	Action   string
 	Approved bool
+	Website  string
 }
 
 // Mapping is the validated Salesforce mapping file; Targets counts old ids per new id (feeds the
@@ -81,6 +82,12 @@ func ParseMapping(r io.Reader) (*Mapping, error) {
 			OldID:  strings.TrimSpace(rec[col["old_id"]]),
 			NewID:  strings.TrimSpace(rec[col["new_id"]]),
 			Action: strings.ToLower(strings.TrimSpace(rec[col["action"]])),
+		}
+		if i, ok := col["website"]; ok {
+			row.Website = strings.TrimSpace(rec[i])
+		}
+		if row.Website != "" && row.Action != ActionCreate {
+			return nil, fmt.Errorf("mapping line %d: a website is only for action create", line)
 		}
 		switch strings.ToLower(strings.TrimSpace(rec[col["approved"]])) {
 		case trueString, "yes", "1":
@@ -140,6 +147,14 @@ func (m *Mapping) Resolve(oldID string) (newID, action, reason string) {
 func (m *Mapping) Creates(oldID string) bool {
 	_, action, reason := m.Resolve(oldID)
 	return action == ActionCreate && reason == ""
+}
+
+// CreateWebsite is the website the reviewer gave on the approved create row of oldID ("" = the organization's own).
+func (m *Mapping) CreateWebsite(oldID string) string {
+	if !m.Creates(oldID) {
+		return ""
+	}
+	return m.Rows[oldID].Website
 }
 
 // Moves reports an approved move row for oldID.
