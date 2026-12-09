@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -341,4 +343,120 @@ func TestUnapprovedCreateRowIsRefusedAlsoWithUseApex(t *testing.T) {
 	assert.Empty(t, plan.Rewrite)
 	assert.Empty(t, apex.calls, "a row the reviewer did not approve never reaches Apex")
 	assert.Empty(t, members.calls)
+}
+
+func writeWebsiteMapping(t *testing.T, rows ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mapping.csv")
+	require.NoError(t, os.WriteFile(path, []byte("old_id,new_id,action,approved,website\n"+strings.Join(rows, "\n")+"\n"), 0o600))
+	return path
+}
+
+func TestParseMappingWebsiteColumn(t *testing.T) {
+	m, err := ParseMapping(strings.NewReader("old_id,new_id,action,approved,website\nlf-a,,create,true, acme.example \nlf-b,,create,false,b.example\nlf-c," + targetSFID + ",matched,true,\nlf-d,,create,true,\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "acme.example", m.CreateWebsite("lf-a"))
+	assert.Empty(t, m.CreateWebsite("lf-b"), "a create row needs approval")
+	assert.Empty(t, m.CreateWebsite("lf-c"))
+	assert.Empty(t, m.CreateWebsite("lf-d"))
+	assert.Empty(t, m.CreateWebsite("lf-unknown"))
+	var none *Mapping
+	assert.Empty(t, none.CreateWebsite("lf-a"))
+
+	_, err = ParseMapping(strings.NewReader("old_id,new_id,action,approved,website\nlf-a," + targetSFID + ",matched,true,acme.example\n"))
+	assert.ErrorContains(t, err, "a website is only for action create")
+}
+
+func TestCreateRowUsesTheReviewersWebsite(t *testing.T) {
+	for name, platformWebsite := range map[string]string{
+		"organization without a website":    "",
+		"organization on a shared domain":   "https://github.com/orgs/legacy",
+		"organization with its own website": "https://old.legacy.example",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, _, statePath := rewriteFixture(t)
+			fx.platform.orgs[lfID].Website = platformWebsite
+			members := creating(fx)
+			deps := fx.deps()
+			deps.Creator = MemberApex{Members: members}
+			opts := Options{Stage: "dev", Apply: true, Mapping: writeWebsiteMapping(t, lfID+",,create,true,https://legacy.example"), State: statePath, Routes: []Route{RouteRewrite}, OutDir: t.TempDir()}
+
+			plan, err := BuildPlan(context.Background(), deps, opts)
+			require.NoError(t, err)
+			require.Len(t, plan.Rewrite, 1)
+			assert.True(t, plan.Rewrite[0].ApexCreates())
+			sum, err := Execute(context.Background(), deps, opts, plan)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, sum.Rewritten)
+			assert.Equal(t, [][2]string{{"Legacy Ltd", "https://legacy.example"}}, members.calls)
+			assert.Equal(t, targetSFID2, fx.companies.rows["c-parent"].CompanyExternalID)
+			assert.Equal(t, targetSFID2, fx.companies.rows["c-sub"].CompanyExternalID)
+		})
+	}
+}
+
+func TestCreateRowWithASharedReviewerWebsiteStaysManual(t *testing.T) {
+	members := &fakeMemberAccounts{answer: func(string, string) (*member_service.B2BOrg, member_service.Action, error) {
+		return nil, "", errors.New("must not be called")
+	}}
+	fx, _, _ := rewriteFixture(t)
+	fx.company("c-empty", "No Id Ltd", "", "", "cg-1")
+	deps := fx.deps()
+	deps.Creator = MemberApex{Members: members}
+
+	plan, err := BuildPlan(context.Background(), deps, Options{Stage: "dev", Mapping: writeWebsiteMapping(t, lfID+",,create,true,github.com/legacy", "c-empty,,create,true,gmail.com")})
+
+	require.NoError(t, err)
+	for _, key := range []string{lfID, "c-empty"} {
+		g := groupByKey(plan.Groups, key)
+		require.NotNil(t, g, key)
+		assert.Equal(t, RouteManual, g.Route, key)
+		assert.Equal(t, ReasonSharedDomain, g.ManualReason, key)
+	}
+	assert.Empty(t, plan.Rewrite)
+	assert.Empty(t, members.calls)
+}
+
+func TestCreateRowForACompanyWithoutAnOrganizationID(t *testing.T) {
+	fx := newFixture()
+	fx.company("c-empty", "No Id Ltd", "", "", "cg-1")
+	fx.company("c-empty-2", "Other No Id Ltd", "", "", "cg-1")
+	fx.events.sfidByEvent = map[string]string{"e1": ""}
+	members := creating(fx)
+	deps := fx.deps()
+	deps.Creator = MemberApex{Members: members}
+	statePath := filepath.Join(t.TempDir(), "state.jsonl")
+	opts := Options{Stage: "dev", Apply: true, Mapping: writeWebsiteMapping(t, "c-empty,,create,true,noid.example"), State: statePath, Routes: []Route{RouteRewrite}, OutDir: t.TempDir()}
+
+	plan, err := BuildPlan(context.Background(), deps, opts)
+	require.NoError(t, err)
+	require.Len(t, plan.Rewrite, 1)
+	g := plan.Rewrite[0]
+	assert.True(t, g.RowTargeted())
+	assert.True(t, g.ApexCreates())
+	assert.False(t, g.Pending())
+	var printed bytes.Buffer
+	plan.Print(&printed)
+	assert.Contains(t, printed.String(), "PLAN rewrite row c-empty (company_external_id \"\") -> <new Account, id assigned by Apex at apply> (created)")
+	sum, err := Execute(context.Background(), deps, opts, plan)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.Rewritten)
+	assert.Equal(t, [][2]string{{"No Id Ltd", "noid.example"}}, members.calls)
+	assert.Equal(t, targetSFID2, fx.companies.rows["c-empty"].CompanyExternalID)
+	assert.Equal(t, "", fx.companies.rows["c-empty-2"].CompanyExternalID, "the other row without an id is untouched")
+	assert.Empty(t, fx.events.rekeyed)
+	assert.Contains(t, fx.platform.registered, targetSFID2)
+	st, err := LoadState(statePath)
+	require.NoError(t, err)
+	assert.True(t, st.Done("c-empty"))
+	assert.Equal(t, targetSFID2, st.Last["c-empty"].NewID)
+
+	plan, err = BuildPlan(context.Background(), deps, opts)
+	require.NoError(t, err)
+	assert.Empty(t, plan.Rewrite)
+	_, err = Execute(context.Background(), deps, opts, plan)
+	require.NoError(t, err)
+	assert.Len(t, members.calls, 1, "a finished row is not created again")
 }

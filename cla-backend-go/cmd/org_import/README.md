@@ -248,7 +248,9 @@ lf000000000000000001,,ambiguous,false
 
 - `action`: `matched` (existing account found by domain/name — **requires `approved=true`**, a human checked it), `created` (new account created for this org, accepted as is), `ambiguous` (several candidates — stays manual),
   `create` (**requires `approved=true`** and an empty `new_id`: the apply creates the Account through the member-service find-or-create of the
-  company create flow, with the organization's name and website; an Account that already matches the website stops the group for review),
+  company create flow, with the organization's name and website; an Account that already matches the website stops the group for review;
+  an optional fifth column `website` on a create row gives the website to use instead of the organization's own - for an organization whose
+  website is missing or shared, and for a row keyed by its `company_id`, which has no organization to take one from),
   `move` (**requires `approved=true`**: rewrites the id onto `new_id` even when its own Account is live in Salesforce — for a duplicate
   Account that is merged or deleted afterwards; no other row takes a company off a live Account, it stays on the `register` route).
 - `new_id` must be a 15/18-char alphanumeric Salesforce id (`ambiguous` and `create` rows leave it empty); `new_id == old_id` is refused (`mapping_same_id`).
