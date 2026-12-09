@@ -88,7 +88,6 @@ Two things that are simpler than they look:
 | Risk | Handling |
 |---|---|
 | A Self Serve project admin without a v1 role sees no EasyCLA | Clear message in the lens; the support doc explains how to get the v1 role |
-| ACS answers are cached for about 30 minutes | A new role can take that long to show; say so in the support doc |
 | A project has no v1 to v2 ID mapping | The lens shows "EasyCLA is not available" instead of failing; list such projects during QA |
 | Company Lens CLA components are tied to a company | Build project components; reuse the small pieces (PDF download, activity table) |
 | The prototype's sub-project rules are stricter than PCC | Decide per story; parity wins in M4 |
