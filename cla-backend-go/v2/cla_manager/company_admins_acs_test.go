@@ -147,3 +147,24 @@ func TestOrgAdminLookupFailureStopsTheNotification(t *testing.T) {
 	assert.Empty(t, sender.sent)
 	assert.Zero(t, transport.count("GET "+notReadyOrgPath+"/adminscopes"))
 }
+
+// an Account the Organization Service does not know yet: the admins ACS lists are still asked, under the saved company name
+func TestInviteCompanyAdminAsksTheACSAdminsOfAnUnknownAccount(t *testing.T) {
+	withDirectCLARoles(t, true)
+	transport := orgAdminTransport(true)
+	transport.orgStatus = 404
+	setupNotReadyHTTP(t, transport)
+	sender := installEmailSender(t)
+	svc := newNotReadyService(t)
+	svc.easyCLAUserService = orgAdminEasyCLAUsers{}
+	svc.emailTemplateService = &fakeEmailTemplateService{}
+
+	designees, err := svc.InviteCompanyAdmin(context.Background(), true, notReadyCompany.CompanyID, notReadyClaGroupID,
+		"admin@example.invalid", "Admin", &v1User.User{UserID: notReadyRequester}, "")
+
+	require.NoError(t, err)
+	require.Len(t, designees, 1)
+	require.Len(t, sender.sent, 1)
+	assert.Equal(t, []string{orgAdminEmail}, sender.sent[0].recipients)
+	assert.Zero(t, transport.count("GET "+notReadyOrgPath+"/adminscopes"))
+}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
@@ -23,12 +24,13 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-legacy/internal/store"
 )
 
-// orgReadSwitch is the cla-member-service-read-org-enabled-<stage> switch; an unreadable one is read again.
+// orgReadSwitch is the cla-member-service-read-org-enabled-<stage> switch; an unreadable one is read again after a pause.
 type orgReadSwitch struct {
-	mu      sync.Mutex
-	known   bool
-	on      bool
-	readSSM func(ctx context.Context, name string) (string, error)
+	mu         sync.Mutex
+	known      bool
+	on         bool
+	retryAfter time.Time
+	readSSM    func(ctx context.Context, name string) (string, error)
 }
 
 var orgReads = &orgReadSwitch{}
@@ -38,6 +40,9 @@ func (s *orgReadSwitch) enabled(ctx context.Context) bool {
 	defer s.mu.Unlock()
 	if s.known {
 		return s.on
+	}
+	if time.Now().Before(s.retryAfter) {
+		return false
 	}
 	read := s.readSSM
 	if read == nil {
@@ -51,6 +56,9 @@ func (s *orgReadSwitch) enabled(ctx context.Context) bool {
 		return false
 	}
 	if err != nil {
+		if ctx.Err() == nil {
+			s.retryAfter = time.Now().Add(sssConfigRetryInterval)
+		}
 		logging.Warnf("%s unreadable - keeping the Organization Service path: %v", name, err)
 		return false
 	}
@@ -64,9 +72,31 @@ func (s *orgReadSwitch) enabled(ctx context.Context) bool {
 	return enabled
 }
 
+// accountID18 appends the checksum suffix to a 15-character Salesforce id
+func accountID18(id string) string {
+	if len(id) != 15 {
+		return id
+	}
+	suffix := make([]byte, 3)
+	for g := range suffix {
+		bits := 0
+		for j := 0; j < 5; j++ {
+			c := id[g*5+j]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				bits |= 1 << j
+			case (c < 'a' || c > 'z') && (c < '0' || c > '9'):
+				return id
+			}
+		}
+		suffix[g] = accountIDSuffixChars[bits]
+	}
+	return id + string(suffix)
+}
+
 // organization reads the Account of the sanctions screen from member-service.
 func (a *orgLensAccounts) organization(ctx context.Context, companySFID string) (*salesforce.Organization, error) {
-	id := canonicalAccountID(strings.TrimSpace(companySFID))
+	id := canonicalAccountID(accountID18(strings.TrimSpace(companySFID)))
 	if len(id) != 18 || !strings.HasPrefix(id, "001") {
 		return nil, fmt.Errorf("%s is not a Salesforce Account id", companySFID)
 	}

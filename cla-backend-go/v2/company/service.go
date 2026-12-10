@@ -2096,8 +2096,13 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 			// lookup org with the signing entity name values
 			log.WithFields(f).Debugf("Looking up organization by ID: %s", org.Payload.ID)
 			orgModel, orgQueryErr := orgClient.ReadOrganization(ctx, org.Payload.ID)
-			if orgQueryErr == nil && orgModel != nil && orgService.CatalogueReadsEnabled() {
-				orgModel.SigningEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+			if orgService.CatalogueReadsEnabled() {
+				if isOrgNotFound(orgQueryErr) {
+					orgModel, orgQueryErr = &orgModels.Organization{ID: org.Payload.ID}, nil
+				}
+				if orgQueryErr == nil && orgModel != nil {
+					orgModel.SigningEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+				}
 			}
 			if orgQueryErr != nil {
 				log.WithFields(f).WithError(orgQueryErr).Warnf("unable to lookup organization using SFID: %s", org.Payload.ID)

@@ -75,10 +75,31 @@ func TestInviteCompanyAdminReadsTheCatalogue(t *testing.T) {
 		assert.Equal(t, []string{notReadyCompanySFID}, catalogue.calls)
 		assert.Zero(t, transport.count(orgRead), "the Organization Service must not be read")
 	})
-	t.Run("a company outside the catalogue has no admins to ask", func(t *testing.T) {
+	t.Run("a company outside the catalogue still asks the admins ACS lists", func(t *testing.T) {
 		catalogue := &managerCatalogue{err: memberService.ErrOrgNotFound}
 		withOrgCatalogue(t, catalogue)
 		transport := orgAdminTransport(true)
+		setupNotReadyHTTP(t, transport)
+		sender := installEmailSender(t)
+		svc := newNotReadyService(t)
+		svc.easyCLAUserService = orgAdminEasyCLAUsers{}
+		svc.emailTemplateService = &fakeEmailTemplateService{}
+
+		designees, err := svc.InviteCompanyAdmin(context.Background(), true, notReadyCompany.CompanyID, notReadyClaGroupID,
+			"admin@example.invalid", "Admin", &v1User.User{UserID: notReadyRequester}, "")
+
+		require.NoError(t, err)
+		require.Len(t, designees, 1)
+		require.Len(t, sender.sent, 1, "ACS lists an admin, so the admin is asked under the saved company name")
+		assert.Equal(t, []string{orgAdminEmail}, sender.sent[0].recipients)
+		assert.Len(t, catalogue.calls, 1)
+		assert.Zero(t, transport.count(orgRead))
+	})
+	t.Run("a company outside the catalogue with no admin in ACS has nobody to ask", func(t *testing.T) {
+		catalogue := &managerCatalogue{err: memberService.ErrOrgNotFound}
+		withOrgCatalogue(t, catalogue)
+		transport := orgAdminTransport(true)
+		transport.acsScopes = noACSGrants
 		setupNotReadyHTTP(t, transport)
 
 		designees, err := newNotReadyService(t).InviteCompanyAdmin(context.Background(), true, notReadyCompany.CompanyID, notReadyClaGroupID,

@@ -58,6 +58,7 @@ const (
 	notReadyOAuthPath      = "/oauth/token"
 	notReadyUsersPath      = "/user-service/v1/users"
 	notReadyOrgMissing     = `{"Message":"organization not found"}`
+	noACSGrants            = `{"userroles":{},"metadata":{"TotalSize":0}}`
 	notReadyRoleID         = "11111111-2222-4333-8444-555555555555"
 	notReadyContactRoleID  = "22222222-3333-4444-8555-666666666666"
 	notReadyACSGrantsPath  = "/acs/v1/api/users/rolescopes/organization"
@@ -159,7 +160,7 @@ func (h *notReadyHTTP) grantListResponse(r *http.Request) (int, string) {
 	if h.acsStatus != 0 {
 		status = h.acsStatus
 	}
-	body := `{"userroles":{},"metadata":{"TotalSize":0}}`
+	body := noACSGrants
 	if h.acsScopes != "" {
 		body = h.acsScopes
 	}

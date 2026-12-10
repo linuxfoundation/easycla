@@ -145,6 +145,8 @@ func TestGetCompanyLookupSigningEntityNames(t *testing.T) {
 		err       error
 		rows      []*v1Models.Company
 		rowsErr   error
+		rows15    []*v1Models.Company
+		rows15Err error
 		wantRows  bool
 		wantReads int
 		want      []string
@@ -152,11 +154,19 @@ func TestGetCompanyLookupSigningEntityNames(t *testing.T) {
 		{name: "switch off reads the Organization Service", wantReads: 1, want: []string{"Platform Entity"}},
 		{
 			name: "switch on lists the company rows", readOrg: true, org: record, wantRows: true,
-			rows: []*v1Models.Company{{SigningEntityName: "Acme Corp"}, {SigningEntityName: " Acme Labs "}, {SigningEntityName: "Acme Corp"}, {SigningEntityName: ""}, nil},
-			want: []string{"Acme Corp", "Acme Labs"},
+			rows:   []*v1Models.Company{{SigningEntityName: "Acme Corp"}, {SigningEntityName: " Acme Labs "}, {SigningEntityName: "Acme Corp"}, {SigningEntityName: ""}, nil},
+			rows15: []*v1Models.Company{{SigningEntityName: "Acme Legacy"}, {SigningEntityName: "Acme Corp"}},
+			want:   []string{"Acme Corp", "Acme Labs", "Acme Legacy"},
 		},
-		{name: "switch on with no company row", readOrg: true, org: record, wantRows: true, rowsErr: &utils.CompanyNotFound{CompanySFID: catalogueSFID}},
-		{name: "switch on outside the catalogue", readOrg: true, err: memberService.ErrOrgNotFound},
+		{
+			name: "switch on with no company row", readOrg: true, org: record, wantRows: true,
+			rowsErr: &utils.CompanyNotFound{CompanySFID: catalogueSFID}, rows15Err: &utils.CompanyNotFound{CompanySFID: catalogueSFID[:15]},
+		},
+		{
+			name: "switch on outside the catalogue keeps the names of the company rows", readOrg: true, err: memberService.ErrOrgNotFound, wantRows: true,
+			rows: []*v1Models.Company{{SigningEntityName: "Acme Corp"}}, rows15Err: &utils.CompanyNotFound{CompanySFID: catalogueSFID[:15]},
+			want: []string{"Acme Corp"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			catalogue := &companyCatalogue{t: t, org: tc.org, err: tc.err, forbidden: !tc.readOrg}
@@ -165,6 +175,7 @@ func TestGetCompanyLookupSigningEntityNames(t *testing.T) {
 			repo := mock_company_repo.NewMockIRepository(gomock.NewController(t))
 			if tc.wantRows {
 				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID, false).Return(tc.rows, tc.rowsErr)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID[:15], false).Return(tc.rows15, tc.rows15Err)
 			}
 			lookup, err := (&service{companyRepo: repo}).GetCompanyLookup(context.Background(), "Acme Corp", "acme.example")
 			require.NoError(t, err)

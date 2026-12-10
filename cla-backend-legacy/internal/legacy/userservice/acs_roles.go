@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
@@ -21,14 +22,20 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-legacy/internal/store"
 )
 
-const acsRoleScopesPageSize = 100
+const (
+	acsRoleScopesPageSize    = 100
+	directRolesRetryInterval = 30 * time.Second
+)
 
-// directRoles reports the cla-acs-direct-roles-enabled-<stage> switch; an unreadable switch is read again.
+// directRoles reports the cla-acs-direct-roles-enabled-<stage> switch; an unreadable switch is read again after a pause.
 func (c *Client) directRoles(ctx context.Context) bool {
 	c.directMu.Lock()
 	defer c.directMu.Unlock()
 	if c.directKnown {
 		return c.direct
+	}
+	if time.Now().Before(c.directRetryAfter) {
+		return false
 	}
 	read := c.readParameter
 	if read == nil {
@@ -42,6 +49,9 @@ func (c *Client) directRoles(ctx context.Context) bool {
 		return false
 	}
 	if err != nil {
+		if ctx.Err() == nil {
+			c.directRetryAfter = time.Now().Add(directRolesRetryInterval)
+		}
 		logging.Warnf("%s unreadable - keeping the Organization Service path: %v", name, err)
 		return false
 	}

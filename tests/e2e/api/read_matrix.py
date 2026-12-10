@@ -93,7 +93,8 @@ if c("FOUNDATION_SFID"):
 e2e.expect("R-ID1-PROJECT-CLA-GROUPS-403", ID1, 403, "GET", f"/v4/foundation/{PROJ}/cla-groups")
 if LENS_PROJ and LENS_PROJ != PROJ:
     _, lens_groups = e2e.expect("R-ID1-LENS-CLA-GROUPS", ID1, 200, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
-    lens_group_ids = [g.get("cla_group_id") for g in (lens_groups.get("list") or [] if isinstance(lens_groups, dict) else []) if isinstance(g, dict)]
+    lens_group_ids = [g["cla_group_id"] for g in (lens_groups.get("list") or [] if isinstance(lens_groups, dict) else [])
+                      if isinstance(g, dict) and isinstance(g.get("cla_group_id"), str) and g["cla_group_id"]]
     e2e.check("R-ID1-LENS-CLA-GROUPS-IDS", bool(lens_group_ids) and (not LENS_GRP or LENS_GRP in lens_group_ids),
               f"{len(lens_group_ids)} CLA group(s) of {LENS_PROJ}, LENS_CLA_GROUP={LENS_GRP or '(not set)'}")
     e2e.expect("R-ID2-LENS-CLA-GROUPS-403", ID2, 403, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")

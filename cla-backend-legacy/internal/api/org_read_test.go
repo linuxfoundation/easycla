@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 
@@ -123,6 +124,20 @@ func TestScreeningOrganizationFollowsTheSwitch(t *testing.T) {
 	}
 }
 
+func TestScreeningOrganizationExpandsA15CharacterAccountID(t *testing.T) {
+	platform := &orgReadPlatform{}
+	accounts, service := orgReadFixture(t, platform, true)
+	org, err := screeningOrganization(context.Background(), orgReadSwitchValue("true", nil), accounts, service, orgReadSFID[:15])
+	if err != nil || org == nil || org.ID != orgReadSFID || org.Name != "Catalogue Co" {
+		t.Fatalf("organization = %+v, error = %v", org, err)
+	}
+	platform.mu.Lock()
+	defer platform.mu.Unlock()
+	if platform.orgHits != 0 || len(platform.memberPaths) != 1 || platform.memberPaths[0] != "/b2b_orgs/"+orgReadSFID {
+		t.Errorf("reads: Organization Service %d, member-service %v", platform.orgHits, platform.memberPaths)
+	}
+}
+
 func TestScreeningOrganizationFromMemberServiceFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -161,13 +176,17 @@ func TestOrgReadSwitchIsReadOncePerProcess(t *testing.T) {
 		}
 		return "true", nil
 	}}
-	if sw.enabled(context.Background()) {
+	if sw.enabled(context.Background()) || sw.enabled(context.Background()) {
 		t.Fatal("an unreadable switch is off")
 	}
+	if reads != 1 {
+		t.Fatalf("reads = %d, want 1: an unreadable switch is not read again at once", reads)
+	}
+	sw.retryAfter = time.Time{}
 	if !sw.enabled(context.Background()) || !sw.enabled(context.Background()) {
 		t.Fatal("the switch is on once it is readable")
 	}
 	if reads != 2 {
-		t.Errorf("reads = %d, want 2: the unreadable answer is read again, the readable one is kept", reads)
+		t.Errorf("reads = %d, want 2: the unreadable answer is read again after the pause, the readable one is kept", reads)
 	}
 }

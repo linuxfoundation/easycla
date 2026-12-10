@@ -1032,7 +1032,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 
 	var organization *orgModels.Organization
 	var orgErr error
-	if contactAdmin {
+	if contactAdmin && !v2AcsService.DirectCLARolesEnabled() {
 		organization, orgErr = orgService.ReadOrganization(ctx, companyModel.CompanyExternalID)
 	} else {
 		organization, orgErr = orgService.GetOrganizationForCLA(ctx, companyModel.CompanyExternalID, companyModel.CompanyName)

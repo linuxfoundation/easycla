@@ -59,10 +59,11 @@ type Client struct {
 	accessToken       string
 	accessTokenExpiry time.Time
 
-	directMu      sync.Mutex
-	directKnown   bool
-	direct        bool
-	readParameter func(ctx context.Context, name string) (string, error)
+	directMu         sync.Mutex
+	directKnown      bool
+	direct           bool
+	directRetryAfter time.Time
+	readParameter    func(ctx context.Context, name string) (string, error)
 }
 
 func NewFromEnv(httpClient *http.Client) *Client {

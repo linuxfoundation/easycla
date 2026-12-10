@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 )
@@ -107,7 +108,7 @@ func TestHasRoleReadsACSOnlyWhenTheSwitchIsOn(t *testing.T) {
 		{name: "on, any case", value: " True\n", wantACS: true, wantReads: 1},
 		{name: "off", value: "false", wantReads: 1},
 		{name: "not provisioned", err: &ssmtypes.ParameterNotFound{}, wantReads: 1},
-		{name: "unreadable is read again", err: errors.New("throttled"), wantReads: 2},
+		{name: "unreadable is not read again at once", err: errors.New("throttled"), wantReads: 1},
 		{name: "not a boolean", value: "yes", wantReads: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,6 +144,24 @@ func TestHasRoleReadsACSOnlyWhenTheSwitchIsOn(t *testing.T) {
 				t.Errorf("switch off: ACS hits = %d, Organization Service hits = %d, want 0 and 2", acsHits, orgHits)
 			}
 		})
+	}
+}
+
+func TestDirectRolesSwitchIsReadAgainAfterThePause(t *testing.T) {
+	reads := 0
+	client := newRolesClient(t, &rolesPlatform{}, func(context.Context, string) (string, error) {
+		reads++
+		if reads == 1 {
+			return "", errors.New("throttled")
+		}
+		return "true", nil
+	})
+	if client.directRoles(context.Background()) || client.directRoles(context.Background()) || reads != 1 {
+		t.Fatalf("an unreadable switch is off and not read again at once, reads = %d", reads)
+	}
+	client.directRetryAfter = time.Time{}
+	if !client.directRoles(context.Background()) || !client.directRoles(context.Background()) || reads != 2 {
+		t.Fatalf("the switch is read again after the pause and then kept, reads = %d", reads)
 	}
 }
 
