@@ -273,6 +273,26 @@ func TestLoadCreateCompanyFlag(t *testing.T) {
 	}
 }
 
+func TestLoadReadOrgFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, value string
+		want              bool
+	}{
+		{name: "not provisioned", code: ssm.ErrCodeParameterNotFound},
+		{name: "enabled", value: "true", want: true},
+		{name: "disabled", value: "false"},
+		{name: "denied stays off", code: "AccessDeniedException"},
+		{name: "malformed stays off", value: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{ACSDirectCLARolesEnabled: true, MemberService: MemberService{CreateCompanyEnabled: true}}
+			loadReadOrgFlag(flagSSMClient(t, "cla-member-service-read-org-enabled-test", tc.code, tc.value, false), "test", &cfg, nil)
+			assert.Equal(t, tc.want, cfg.MemberService.ReadOrgEnabled)
+			assert.True(t, cfg.ACSDirectCLARolesEnabled && cfg.MemberService.CreateCompanyEnabled, "the other rollouts must not be changed by the read flag")
+		})
+	}
+}
+
 func TestLoadACSDirectRolesFlag(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, value string

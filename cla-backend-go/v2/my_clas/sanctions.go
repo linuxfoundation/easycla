@@ -59,7 +59,7 @@ func lookupOrganization(ctx context.Context, orgID string) (*orgModels.Organizat
 	if client == nil {
 		return nil, errors.New("organization service client is not configured")
 	}
-	return client.GetOrganization(ctx, orgID)
+	return client.ReadOrganization(ctx, orgID)
 }
 
 func (s *sssScreener) Mode() string {
