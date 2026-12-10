@@ -6,6 +6,7 @@ package company_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,6 +113,17 @@ func TestResolveCompanyReadsTheCatalogue(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, stored, got)
 		assert.Zero(t, orgReads())
+	})
+	t.Run("a failed read of the row under the canonical id is not a missing company", func(t *testing.T) {
+		setResolveCatalogueReads(t, true, &resolveCatalogue{t: t, err: memberService.ErrOrgNotFound})
+		repo := mock_company.NewMockIRepository(gomock.NewController(t))
+		repo.EXPECT().GetCompany(gomock.Any(), shortAccountID).Return(nil, &utils.CompanyNotFound{CompanyID: shortAccountID})
+		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), shortAccountID).Return(nil, &utils.CompanyNotFound{CompanySFID: shortAccountID})
+		readErr := errors.New("table unavailable")
+		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), accountID).Return(nil, readErr)
+		got, err := newResolveService(repo).ResolveCompany(context.Background(), shortAccountID)
+		require.ErrorIs(t, err, readErr)
+		assert.Nil(t, got)
 	})
 	t.Run("a legacy id is not sent to member-service", func(t *testing.T) {
 		setResolveCatalogueReads(t, true, &resolveCatalogue{t: t, forbidden: true})

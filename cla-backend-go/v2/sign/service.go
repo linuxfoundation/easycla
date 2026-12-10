@@ -534,8 +534,12 @@ func ResolveSigningCompany(ctx context.Context, companyRepo SigningCompanyReader
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
 			if sfid := organizationService.CatalogueAccountID(companySFID); sfid != "" && signingEntityName == "" {
-				if stored, storedErr := companyRepo.GetCompanyByExternalID(ctx, sfid); storedErr == nil {
+				stored, storedErr := companyRepo.GetCompanyByExternalID(ctx, sfid)
+				if storedErr == nil {
 					return stored, nil
+				}
+				if _, missing := storedErr.(*utils.CompanyNotFound); !missing {
+					return nil, storedErr
 				}
 			}
 			log.WithFields(f).Debug("no company row and no organization for the SFID")

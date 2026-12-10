@@ -142,6 +142,8 @@ func TestScreeningKeepsTheOrganizationServiceWhenTheSwitchIsOff(t *testing.T) {
 	assert.Equal(t, 1, base.sssCalls)
 }
 
+var errCanonicalRead = errors.New("table unavailable")
+
 func TestResolveSigningCompanyReadsTheCatalogue(t *testing.T) {
 	notFoundBySFID := &utils.CompanyNotFound{CompanySFID: catalogueSFID}
 	notFoundByName := &utils.CompanyNotFound{CompanyName: "Acme Labs"}
@@ -191,6 +193,14 @@ func TestResolveSigningCompanyReadsTheCatalogue(t *testing.T) {
 				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID).Return(&v1Models.Company{CompanyID: rowlessCompanyID, CompanyExternalID: catalogueSFID}, nil)
 			},
 			want: &v1Models.Company{CompanyID: rowlessCompanyID, CompanyExternalID: catalogueSFID},
+		},
+		{
+			name: "a failed read of the row under the canonical id is not a missing company", sfid: catalogueSFID[:15], err: memberService.ErrOrgNotFound,
+			expect: func(repo *mock_company.MockIRepository) {
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID[:15]).Return(nil, &utils.CompanyNotFound{CompanySFID: catalogueSFID[:15]})
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID).Return(nil, errCanonicalRead)
+			},
+			wantErr: errCanonicalRead,
 		},
 		{
 			name: "a row under the canonical id wins", sfid: catalogueSFID[:15], org: record,
