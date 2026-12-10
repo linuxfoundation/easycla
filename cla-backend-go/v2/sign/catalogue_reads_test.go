@@ -185,6 +185,14 @@ func TestResolveSigningCompanyReadsTheCatalogue(t *testing.T) {
 			wantErr: notFoundBySFID,
 		},
 		{
+			name: "a short id outside the catalogue still finds the row under the canonical id", sfid: catalogueSFID[:15], err: memberService.ErrOrgNotFound,
+			expect: func(repo *mock_company.MockIRepository) {
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID[:15]).Return(nil, &utils.CompanyNotFound{CompanySFID: catalogueSFID[:15]})
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID).Return(&v1Models.Company{CompanyID: rowlessCompanyID, CompanyExternalID: catalogueSFID}, nil)
+			},
+			want: &v1Models.Company{CompanyID: rowlessCompanyID, CompanyExternalID: catalogueSFID},
+		},
+		{
 			name: "a row under the canonical id wins", sfid: catalogueSFID[:15], org: record,
 			expect: func(repo *mock_company.MockIRepository) {
 				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), catalogueSFID[:15]).Return(nil, &utils.CompanyNotFound{CompanySFID: catalogueSFID[:15]})

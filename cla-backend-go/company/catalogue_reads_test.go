@@ -15,6 +15,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/company"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
+	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	organizationService "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
@@ -98,6 +99,18 @@ func TestResolveCompanyReadsTheCatalogue(t *testing.T) {
 		var notFound *utils.CompanyNotFound
 		require.ErrorAs(t, err, &notFound)
 		assert.Nil(t, got)
+		assert.Zero(t, orgReads())
+	})
+	t.Run("a short id outside the catalogue still finds the row under the canonical id", func(t *testing.T) {
+		setResolveCatalogueReads(t, true, &resolveCatalogue{t: t, err: memberService.ErrOrgNotFound})
+		repo := mock_company.NewMockIRepository(gomock.NewController(t))
+		repo.EXPECT().GetCompany(gomock.Any(), shortAccountID).Return(nil, &utils.CompanyNotFound{CompanyID: shortAccountID})
+		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), shortAccountID).Return(nil, &utils.CompanyNotFound{CompanySFID: shortAccountID})
+		stored := &models.Company{CompanyID: "stored-row", CompanyExternalID: accountID}
+		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), accountID).Return(stored, nil)
+		got, err := newResolveService(repo).ResolveCompany(context.Background(), shortAccountID)
+		require.NoError(t, err)
+		assert.Equal(t, stored, got)
 		assert.Zero(t, orgReads())
 	})
 	t.Run("a legacy id is not sent to member-service", func(t *testing.T) {

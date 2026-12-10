@@ -46,6 +46,19 @@ func CatalogueReadsEnabled() bool {
 	return config.GetConfig().MemberService.ReadOrgEnabled && organizationCatalogue() != nil
 }
 
+// CatalogueAccountID is the 18-character form of an Account id given in another form when ReadOrganization reads
+// member-service, else "".
+func CatalogueAccountID(id string) string {
+	if !CatalogueReadsEnabled() {
+		return ""
+	}
+	sfid, valid := memberService.SFID18(id)
+	if !valid || sfid == id || !strings.HasPrefix(sfid, "001") {
+		return ""
+	}
+	return sfid
+}
+
 // ReadOrganization is GetOrganization, read from the Salesforce B2B catalogue when that switch is on; an
 // organization the catalogue does not know is the Organization Service's not-found answer.
 func (osc *Client) ReadOrganization(ctx context.Context, orgID string) (*models.Organization, error) {

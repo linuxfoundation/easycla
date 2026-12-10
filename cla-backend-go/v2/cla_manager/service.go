@@ -818,7 +818,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 		for _, admin := range scopes.Userroles {
 			log.WithFields(f).Debugf("sending email to organization admin: %+v", admin)
 
-			adminUser, adminErr := orgAdminUser(userService, admin.Contact)
+			adminUser, adminErr := orgAdminUser(ctx, userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -1032,7 +1032,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 
 	var organization *orgModels.Organization
 	var orgErr error
-	if contactAdmin && !v2AcsService.DirectCLARolesEnabled() {
+	if contactAdmin && !v2AcsService.DirectCLARolesEnabled() && !v2OrgService.CatalogueReadsEnabled() {
 		organization, orgErr = orgService.ReadOrganization(ctx, companyModel.CompanyExternalID)
 	} else {
 		organization, orgErr = orgService.GetOrganizationForCLA(ctx, companyModel.CompanyExternalID, companyModel.CompanyName)
@@ -1112,7 +1112,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 			// Email details are masked so an extra query to get user details is used
 			log.WithFields(f).Debugf("Getting email for user with ID: %s ", admin.Contact.ID)
 
-			adminUser, adminErr := orgAdminUser(userService, admin.Contact)
+			adminUser, adminErr := orgAdminUser(ctx, userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -1288,11 +1288,11 @@ func (s *service) ProjectCompanySignedOrNot(ctx context.Context, signedAtFoundat
 }
 
 // orgAdminUser loads the platform user of a listed company admin; the ACS listing carries the username only.
-func orgAdminUser(userService *v2UserService.Client, contact *orgModels.RolescopesContact) (*v2UserModels.User, error) {
+func orgAdminUser(ctx context.Context, userService *v2UserService.Client, contact *orgModels.RolescopesContact) (*v2UserModels.User, error) {
 	if !v2AcsService.DirectCLARolesEnabled() {
 		return userService.GetUser(contact.ID)
 	}
-	user, err := userService.GetUserByUsername(contact.Username)
+	user, err := userService.GetUserByUsernameContext(ctx, contact.Username)
 	if err != nil {
 		return nil, err
 	}

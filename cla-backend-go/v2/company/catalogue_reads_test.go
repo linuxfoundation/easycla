@@ -174,8 +174,8 @@ func TestGetCompanyLookupSigningEntityNames(t *testing.T) {
 			transport := setupCatalogueHTTP(t, 0)
 			repo := mock_company_repo.NewMockIRepository(gomock.NewController(t))
 			if tc.wantRows {
-				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID, false).Return(tc.rows, tc.rowsErr)
-				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID[:15], false).Return(tc.rows15, tc.rows15Err)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID, true).Return(tc.rows, tc.rowsErr)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), catalogueSFID[:15], true).Return(tc.rows15, tc.rows15Err)
 			}
 			lookup, err := (&service{companyRepo: repo}).GetCompanyLookup(context.Background(), "Acme Corp", "acme.example")
 			require.NoError(t, err)

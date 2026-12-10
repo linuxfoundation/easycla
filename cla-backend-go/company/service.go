@@ -697,6 +697,11 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 	org, orgErr := orgClient.ReadOrganization(ctx, companyIDOrSFID)
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
+			if sfid := organization_service.CatalogueAccountID(companyIDOrSFID); sfid != "" {
+				if stored, storedErr := s.repo.GetCompanyByExternalID(ctx, sfid); storedErr == nil {
+					return stored, nil
+				}
+			}
 			log.WithFields(f).Debug("no company row and no organization - not found")
 			return nil, &utils.CompanyNotFound{Message: "no company or organization matching the id", CompanyID: companyIDOrSFID}
 		}
