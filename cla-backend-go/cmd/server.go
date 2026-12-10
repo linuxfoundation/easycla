@@ -195,7 +195,7 @@ func enabledByEnvOrStage(envVar, stage string, defaultByStage [2]bool) bool {
 }
 
 func newMemberServiceClient(cfg config.Config) (*member_service.Client, error) {
-	if !cfg.MemberService.CreateCompanyEnabled && !cfg.ACSDirectCLARolesEnabled {
+	if !cfg.MemberService.CreateCompanyEnabled && !cfg.ACSDirectCLARolesEnabled && !cfg.MemberService.ReadOrgEnabled {
 		return nil, nil
 	}
 	return memberServiceClient(cfg)
@@ -471,6 +471,9 @@ func server(localMode bool) http.Handler {
 		log.WithError(memberErr).Warn("unable to configure member-service client for company creation or pending-Account screening")
 	}
 	utils.SetOrgLensLiveCheck(newOrgLensLiveCheck(configFile, members))
+	if configFile.MemberService.ReadOrgEnabled && members != nil {
+		organization_service.SetOrganizationCatalogue(members)
+	}
 	if configFile.MemberService.CreateCompanyEnabled {
 		v2CompanyService.EnableMemberServiceCreate(members)
 		v2CompanyService.EnableCreateLock(v2Company.DynamoCreateLocks{DB: dynamodb.New(awsSession), Table: fmt.Sprintf("cla-%s-store", stage)})

@@ -436,7 +436,7 @@ func (s *service) addCLAManagerDesigneePermissions(ctx context.Context, claGroup
 
 				// Lookup the organization name
 				log.WithFields(f).Debugf("looking up organization by SFID: %s", orgID)
-				orgModel, orgLookupErr := orgClient.GetOrganization(ctx, orgID)
+				orgModel, orgLookupErr := orgClient.ReadOrganization(ctx, orgID)
 				if orgLookupErr != nil {
 					log.WithFields(f).WithError(orgLookupErr).Warnf("unable to lookup organization record by organziation SFID: %s", orgID)
 				}
@@ -725,7 +725,7 @@ func (s *service) removeCLAPermissionsByProjectOrganizationRole(ctx context.Cont
 	// Lookup the organization name
 	log.WithFields(f).Debugf("looking up organization by SFID: %s", organizationSFID)
 	orgClient := organizationService.GetClient()
-	orgModel, orgLookupErr := orgClient.GetOrganization(ctx, organizationSFID)
+	orgModel, orgLookupErr := orgClient.ReadOrganization(ctx, organizationSFID)
 	if orgLookupErr != nil {
 		log.WithFields(f).WithError(orgLookupErr).Warnf("unable to lookup organization record by organziation SFID: %s", organizationSFID)
 	}

@@ -18,18 +18,22 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 )
 
-// GetOrganizationForCLA uses a saved company's display metadata while its Account awaits ingestion.
+// GetOrganizationForCLA uses a saved company's display metadata while its Account awaits ingestion, and for
+// every company the catalogue does not know when organizations are read from member-service.
 // It must not be used for authorization, signing-entity validation or sanctions domain resolution.
 func (osc *Client) GetOrganizationForCLA(ctx context.Context, companySFID, companyName string) (*models.Organization, error) {
-	org, err := osc.GetOrganization(ctx, companySFID)
+	catalogueReads := CatalogueReadsEnabled()
+	org, err := osc.ReadOrganization(ctx, companySFID)
 	var notFound *organizations.GetOrgNotFound
-	if !acsService.DirectCLARolesEnabled() || !errors.As(err, &notFound) ||
+	if !(catalogueReads || acsService.DirectCLARolesEnabled()) || !errors.As(err, &notFound) ||
 		strings.TrimSpace(companySFID) == "" || strings.TrimSpace(companyName) == "" {
 		return org, err
 	}
-	sfid, valid := memberService.SFID18(companySFID)
-	if !valid || !strings.HasPrefix(sfid, "001") {
-		return org, err
+	if !catalogueReads {
+		sfid, valid := memberService.SFID18(companySFID)
+		if !valid || !strings.HasPrefix(sfid, "001") {
+			return org, err
+		}
 	}
 	log.WithField("companySFID", companySFID).Debug("using saved company metadata before Organization Service ingestion")
 	return &models.Organization{ID: companySFID, Name: companyName}, nil
@@ -56,6 +60,27 @@ func (osc *Client) CreateCLAOrgUserRoleScope(ctx context.Context, email, usernam
 		return err
 	}
 	return osc.CreateOrgUserRoleOrgScope(ctx, email, orgID, roleID)
+}
+
+// ListCLAOrgUserAdminScopes lists the organization's company admins; from ACS a contact carries the username only.
+func (osc *Client) ListCLAOrgUserAdminScopes(ctx context.Context, orgID string) (*models.UserrolescopesList, error) {
+	if !acsService.DirectCLARolesEnabled() {
+		return osc.ListOrgUserAdminScopes(ctx, orgID, nil)
+	}
+	grants, err := acsService.GetClient().ListOrgGrants(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	admins := &models.UserrolescopesList{Userroles: []*models.Userrolescopes{}}
+	listed := map[string]bool{}
+	for _, grant := range grants {
+		if grant.RoleName != utils.CompanyAdminRole || listed[grant.Username] {
+			continue
+		}
+		listed[grant.Username] = true
+		admins.Userroles = append(admins.Userroles, &models.Userrolescopes{Contact: &models.RolescopesContact{Username: grant.Username}})
+	}
+	return admins, nil
 }
 
 func (osc *Client) DeleteCLAUserRoleScope(ctx context.Context, orgID, roleID, grantID string, username, email *string) error {

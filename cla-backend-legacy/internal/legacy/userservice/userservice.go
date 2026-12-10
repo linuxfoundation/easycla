@@ -58,6 +58,11 @@ type Client struct {
 	mu                sync.Mutex
 	accessToken       string
 	accessTokenExpiry time.Time
+
+	directMu      sync.Mutex
+	directKnown   bool
+	direct        bool
+	readParameter func(ctx context.Context, name string) (string, error)
 }
 
 func NewFromEnv(httpClient *http.Client) *Client {
@@ -96,7 +101,7 @@ func (c *Client) HasRole(ctx context.Context, username, role, organizationID, cl
 		return false, nil
 	}
 
-	scopes, err := c.listOrgUserScopes(ctx, organizationID, role)
+	scopes, err := c.orgUserScopes(ctx, organizationID, role)
 	if err != nil {
 		// Python logs and returns None -> has_role returns False.
 		logging.Warnf("userservice.has_role scopes error (org=%s role=%s): %v", organizationID, role, err)

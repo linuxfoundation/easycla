@@ -530,7 +530,7 @@ func ResolveSigningCompany(ctx context.Context, companyRepo SigningCompanyReader
 	if orgClient == nil {
 		return nil, err
 	}
-	org, orgErr := orgClient.GetOrganization(ctx, companySFID)
+	org, orgErr := orgClient.ReadOrganization(ctx, companySFID)
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
 			log.WithFields(f).Debug("no company row and no organization for the SFID")
@@ -3644,9 +3644,10 @@ func (s *service) checkCompanyCompliance(ctx context.Context, company *v1Models.
 	if orgClient == nil {
 		return s.complianceUnavailable(f, company, fmt.Errorf("checkCompanyCompliance: organization service client is not configured"))
 	}
-	org, err := orgClient.GetOrganization(ctx, company.CompanyExternalID)
+	catalogueReads := organizationService.CatalogueReadsEnabled()
+	org, err := orgClient.ReadOrganization(ctx, company.CompanyExternalID)
 	var orgNotFound *organizations.GetOrgNotFound
-	if acsService.DirectCLARolesEnabled() && errors.As(err, &orgNotFound) {
+	if !catalogueReads && acsService.DirectCLARolesEnabled() && errors.As(err, &orgNotFound) {
 		org, err = s.memberOrganizationForScreening(ctx, company.CompanyExternalID)
 	}
 	if err != nil {

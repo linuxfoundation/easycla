@@ -21,6 +21,7 @@ PROJ, GRP, CO, SFID, CCLA = c("PROJECT_SFID"), c("CLA_GROUP"), c("COMPANY_ID"), 
 CO2, SFID2, CCLA2 = c("COMPANY2_ID"), c("COMPANY2_SFID"), c("COMPANY2_CCLA")
 SANCT_ID, SANCT_SFID = c("SANCTIONED_ID"), c("SANCTIONED_SFID")
 OTHER_ORG, OTHER_CO, OTHER_PROJ = c("OTHER_ORG_SFID"), c("OTHER_COMPANY_ID"), c("OTHER_PROJECT_SFID")
+LENS_PROJ, LENS_GRP = c("LENS_PROJECT_SFID"), c("LENS_CLA_GROUP")
 CONTRIB = f"/v4/company/external/{SFID}/cla-group/{GRP}/corporate-contributors?companyID={CO}&pageSize=50"
 
 # ---- identity reads + scopes -------------------------------------------------
@@ -48,6 +49,7 @@ for who in (ID1, ID2):
 e2e.expect("I-ANON-MY-CLAS", "anon", 401, "GET", "/v4/my-clas")
 e2e.expect("I-ANON-COMPANY-EXTERNAL", "anon", 401, "GET", f"/v4/company/external/{SFID}")
 e2e.expect("I-ANON-CCLA", "anon", 401, "GET", f"/v4/signatures/project/{PROJ}/company/{CO}")
+e2e.expect("I-ANON-PROJECT-CLA-GROUPS", "anon", 401, "GET", f"/v4/foundation/{PROJ}/cla-groups")
 
 # ---- ID1: own company reads 200 ------------------------------------------------
 own = [
@@ -86,6 +88,17 @@ e2e.expect("R-ID1-MANAGER-REQUESTS", ID1, (200, 403), "GET", f"/v4/company/{CO}/
 e2e.expect("R-ID1-EVENTS-PROJECT", ID1, (200, 403), "GET", f"/v4/events/project/{PROJ}?pageSize=3")
 if c("FOUNDATION_SFID"):
     e2e.expect("R-ID1-EVENTS-FOUNDATION", ID1, (200, 403), "GET", f"/v4/events/foundation/{c('FOUNDATION_SFID')}?pageSize=3")
+# the EasyCLA call behind the Project Lens CLA group list: a CLA manager has no v1 project role on the read fixture,
+# the lens fixture is a separate project where ID1 holds one (never PROJECT_SFID: it would open the 403 checks below)
+e2e.expect("R-ID1-PROJECT-CLA-GROUPS-403", ID1, 403, "GET", f"/v4/foundation/{PROJ}/cla-groups")
+if LENS_PROJ and LENS_PROJ != PROJ:
+    _, lens_groups = e2e.expect("R-ID1-LENS-CLA-GROUPS", ID1, 200, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
+    lens_group_ids = [g.get("cla_group_id") for g in (lens_groups.get("list") or [] if isinstance(lens_groups, dict) else []) if isinstance(g, dict)]
+    e2e.check("R-ID1-LENS-CLA-GROUPS-IDS", bool(lens_group_ids) and (not LENS_GRP or LENS_GRP in lens_group_ids),
+              f"{len(lens_group_ids)} CLA group(s) of {LENS_PROJ}, LENS_CLA_GROUP={LENS_GRP or '(not set)'}")
+    e2e.expect("R-ID2-LENS-CLA-GROUPS-403", ID2, 403, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
+else:
+    e2e.skip("R-ID1-LENS-CLA-GROUPS", "LENS_PROJECT_SFID not configured (or equal to PROJECT_SFID)")
 if CO2:
     e2e.expect("R-ID1-COMPANY2-EXT", ID1, 200, "GET", f"/v4/company/external/{SFID2}")
     e2e.expect("R-ID1-COMPANY2-CCLA", ID1, 200, "GET", f"/v4/signatures/project/{PROJ}/company/{CO2}")

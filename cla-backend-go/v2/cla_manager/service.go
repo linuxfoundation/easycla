@@ -800,7 +800,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 	if contactAdmin {
 		log.WithFields(f).Debug("sending email to company Admin")
 		log.WithFields(f).Debug("querying user admin scopes...")
-		scopes, listScopeErr := orgService.ListOrgUserAdminScopes(ctx, v1CompanyModel.CompanyExternalID, nil)
+		scopes, listScopeErr := orgService.ListCLAOrgUserAdminScopes(ctx, v1CompanyModel.CompanyExternalID)
 		if listScopeErr != nil {
 			msg := fmt.Sprintf("EasyCLA - 400 Bad Request - Admin lookup error for organisation SFID: %s, error: %+v ",
 				v1CompanyModel.CompanyExternalID, listScopeErr)
@@ -818,7 +818,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 		for _, admin := range scopes.Userroles {
 			log.WithFields(f).Debugf("sending email to organization admin: %+v", admin)
 
-			adminUser, adminErr := userService.GetUser(admin.Contact.ID)
+			adminUser, adminErr := orgAdminUser(userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -1033,7 +1033,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 	var organization *orgModels.Organization
 	var orgErr error
 	if contactAdmin {
-		organization, orgErr = orgService.GetOrganization(ctx, companyModel.CompanyExternalID)
+		organization, orgErr = orgService.ReadOrganization(ctx, companyModel.CompanyExternalID)
 	} else {
 		organization, orgErr = orgService.GetOrganizationForCLA(ctx, companyModel.CompanyExternalID, companyModel.CompanyName)
 	}
@@ -1085,7 +1085,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 	// Check if sending cla manager request to company admin
 	if contactAdmin {
 		log.Debugf("Sending email to company Admin")
-		scopes, listScopeErr := orgService.ListOrgUserAdminScopes(ctx, companyModel.CompanyExternalID, nil)
+		scopes, listScopeErr := orgService.ListCLAOrgUserAdminScopes(ctx, companyModel.CompanyExternalID)
 		if listScopeErr != nil {
 			msg := fmt.Sprintf("Admin lookup error for organisation SFID: %s ", companyModel.CompanyExternalID)
 			log.WithFields(f).Warn(msg)
@@ -1112,7 +1112,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 			// Email details are masked so an extra query to get user details is used
 			log.WithFields(f).Debugf("Getting email for user with ID: %s ", admin.Contact.ID)
 
-			adminUser, adminErr := userService.GetUser(admin.Contact.ID)
+			adminUser, adminErr := orgAdminUser(userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -1285,6 +1285,19 @@ func (s *service) ProjectCompanySignedOrNot(ctx context.Context, signedAtFoundat
 		}
 	}
 	return nil
+}
+
+// orgAdminUser loads the platform user of a listed company admin; the ACS listing carries the username only.
+func orgAdminUser(userService *v2UserService.Client, contact *orgModels.RolescopesContact) (*v2UserModels.User, error) {
+	if !v2AcsService.DirectCLARolesEnabled() {
+		return userService.GetUser(contact.ID)
+	}
+	user, err := userService.GetUserByUsername(contact.Username)
+	if err != nil {
+		return nil, err
+	}
+	contact.ID, contact.Name = user.ID, user.Name
+	return user, nil
 }
 
 func searchCLADesigneeByEmail(ctx context.Context, email string) (*v2UserModels.User, error) {

@@ -694,7 +694,7 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 	if orgClient == nil {
 		return nil, err
 	}
-	org, orgErr := orgClient.GetOrganization(ctx, companyIDOrSFID)
+	org, orgErr := orgClient.ReadOrganization(ctx, companyIDOrSFID)
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
 			log.WithFields(f).Debug("no company row and no organization - not found")
@@ -921,7 +921,7 @@ func (s service) newCompanyNotListed(ctx context.Context, orgName string, includ
 		upstream = org
 	}
 	if upstream == nil && cut {
-		if org, orgErr := organization_service.GetClient().GetOrganization(ctx, company.CompanyExternalID); orgErr == nil {
+		if org, orgErr := organization_service.GetClient().ReadOrganization(ctx, company.CompanyExternalID); orgErr == nil {
 			upstream = org
 		}
 	}

@@ -146,6 +146,20 @@ func init() {
 	v2CompanyService := v2Company.NewService(companyService, signaturesRepo, projectRepo, usersRepo, companyRepo, projectClaGroupRepo, eventsService)
 	organization_service.InitClient(configFile.APIGatewayURL, eventsService)
 	acs_service.InitClient(configFile.APIGatewayURL, configFile.AcsAPIKey)
+	if configFile.MemberService.ReadOrgEnabled {
+		catalogue, catalogueErr := member_service.NewClient(member_service.Config{
+			BaseURL:       configFile.MemberService.BaseURL,
+			Audience:      configFile.MemberService.Audience,
+			OAuthTokenURL: configFile.Auth0Platform.URL,
+			ClientID:      configFile.Auth0Platform.ClientID,
+			ClientSecret:  configFile.Auth0Platform.ClientSecret,
+		})
+		if catalogueErr != nil {
+			log.WithError(catalogueErr).Warn("unable to configure member-service client for organization reads - keeping the Organization Service path")
+		} else {
+			organization_service.SetOrganizationCatalogue(catalogue)
+		}
+	}
 	var options []dynamo_events.Option
 	if configFile.MemberService.CLAAdminsFlagError != "" {
 		options = append(options, dynamo_events.WithCLAAdminsUnavailable(errors.New(configFile.MemberService.CLAAdminsFlagError)))

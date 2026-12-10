@@ -283,7 +283,7 @@ func (s *service) GetCompanyAdmins(ctx context.Context, companySFID string) (*mo
 	orgClient := orgService.GetClient()
 
 	log.WithFields(f).Info("Getting user admins for company")
-	admins, adminErr := orgClient.ListOrgUserAdminScopes(ctx, companySFID, nil)
+	admins, adminErr := orgClient.ListCLAOrgUserAdminScopes(ctx, companySFID)
 	adminList := make([]*models.AdminSf, 0)
 	if adminErr != nil {
 		if _, ok := adminErr.(*organizations.ListOrgUsrAdminScopesNotFound); ok {
@@ -812,7 +812,7 @@ func (s *service) AssociateContributor(ctx context.Context, companySFID string, 
 	}
 
 	log.WithFields(f).Info("creating contributor role scope")
-	scopeErr := orgClient.CreateOrgUserRoleOrgScope(ctx, userEmail, companySFID, roleID)
+	scopeErr := orgClient.CreateCLAOrgUserRoleScope(ctx, userEmail, lfxUser.Username, companySFID, roleID)
 	if scopeErr != nil {
 		log.WithFields(f).Warnf("Problem creating role scope")
 		return nil, scopeErr
@@ -852,7 +852,7 @@ func (s *service) CreateContributor(ctx context.Context, companyID string, proje
 	}
 
 	// Check if user is already contributor of project|organization scope
-	hasRoleScope, hasRoleScopeErr := orgClient.IsUserHaveRoleScope(ctx, "contributor", user.ID, companyID, projectID)
+	hasRoleScope, hasRoleScopeErr := orgClient.IsCLAUserHaveRoleScope(ctx, "contributor", user.ID, user.Username, companyID, projectID)
 	if hasRoleScopeErr != nil {
 		// Skip 404 for ListOrgUsrServiceScopes endpoint
 		if _, ok := hasRoleScopeErr.(*organizations.ListOrgUsrServiceScopesNotFound); !ok {
@@ -872,7 +872,7 @@ func (s *service) CreateContributor(ctx context.Context, companyID string, proje
 		return nil, designeeErr
 	}
 
-	scopeErr := orgClient.CreateOrgUserRoleOrgScopeProjectOrg(ctx, userEmail, projectID, companyID, roleID)
+	scopeErr := orgClient.CreateCLAUserRoleScope(ctx, userEmail, user.Username, projectID, companyID, roleID)
 	if scopeErr != nil {
 		msg := fmt.Sprintf("Problem creating projectOrg scope for email: %s , projectID: %s, companyID: %s", userEmail, projectID, companyID)
 		log.Warn(msg)
@@ -2095,7 +2095,10 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 		if org.Payload.ID != "" {
 			// lookup org with the signing entity name values
 			log.WithFields(f).Debugf("Looking up organization by ID: %s", org.Payload.ID)
-			orgModel, orgQueryErr := orgClient.GetOrganization(ctx, org.Payload.ID)
+			orgModel, orgQueryErr := orgClient.ReadOrganization(ctx, org.Payload.ID)
+			if orgQueryErr == nil && orgModel != nil && orgService.CatalogueReadsEnabled() {
+				orgModel.SigningEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+			}
 			if orgQueryErr != nil {
 				log.WithFields(f).WithError(orgQueryErr).Warnf("unable to lookup organization using SFID: %s", org.Payload.ID)
 			} else {

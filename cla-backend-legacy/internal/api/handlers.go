@@ -8869,7 +8869,7 @@ func (h *Handlers) checkCompanyCompliance(ctx context.Context, company map[strin
 	}
 
 	// Fetch organization details from Salesforce to resolve the domain.
-	org, err := h.salesforce.GetOrganization(ctx, companyExternalID)
+	org, err := screeningOrganization(ctx, orgReads, orgLensLiveAccounts, h.salesforce, companyExternalID)
 	if err != nil {
 		logging.Warnf("failed to get organization %s: %v", companyExternalID, err)
 		if h.sssRequired {
