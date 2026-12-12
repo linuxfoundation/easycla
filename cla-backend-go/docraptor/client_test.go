@@ -27,11 +27,16 @@ func TestCreatePDFSendsKeyAsBasicAuth(t *testing.T) {
 	var gotUser, gotPass string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUser, gotPass, _ = r.BasicAuth()
-		_, _ = w.Write([]byte("pdf"))
+		if _, err := w.Write([]byte("pdf")); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 
-	c, _ := NewDocraptorClient(testKey, true)
+	c, err := NewDocraptorClient(testKey, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c.url = srv.URL
 	body, err := c.CreatePDF("<html></html>", "icla")
 	if err != nil {
@@ -50,9 +55,12 @@ func TestCreatePDFErrorsDoNotContainKey(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusPaymentRequired)
 	}))
-	c, _ := NewDocraptorClient(testKey, true)
+	c, err := NewDocraptorClient(testKey, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c.url = srv.URL
-	_, err := c.CreatePDF("<html></html>", "icla")
+	_, err = c.CreatePDF("<html></html>", "icla")
 	srv.Close()
 	if err == nil || strings.Contains(err.Error(), testKey) {
 		t.Fatalf("expected non-2xx error without the key, got %v", err)
