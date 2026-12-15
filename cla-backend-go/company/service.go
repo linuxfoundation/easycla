@@ -789,7 +789,7 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 
 	osc := organization_service.GetClient()
 	log.WithFields(f).Debug("Searching organizations by name and website...")
-	orgs, more, err := osc.SearchOrganizationPage(ctx, orgName, websiteName, filter, searchResultLimit)
+	orgs, more, err := osc.SearchOrganizations(ctx, orgName, websiteName, filter, searchResultLimit)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("problem searching organizations by name and website")
 		return nil, err
