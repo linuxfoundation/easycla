@@ -929,7 +929,11 @@ func (s service) newCompanyNotListed(ctx context.Context, orgName string, includ
 		}
 		upstream = org
 	}
-	if upstream == nil && cut {
+	if upstream == nil && organization_service.CatalogueSearchEnabled() {
+		if org, orgErr := organization_service.GetClient().CatalogueAccount(ctx, company.CompanyExternalID); orgErr == nil {
+			upstream = org
+		}
+	} else if upstream == nil && cut {
 		if org, orgErr := organization_service.GetClient().ReadOrganization(ctx, company.CompanyExternalID); orgErr == nil {
 			upstream = org
 		}

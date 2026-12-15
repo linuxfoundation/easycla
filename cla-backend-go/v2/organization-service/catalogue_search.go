@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,7 @@ import (
 
 // CatalogueSearcher searches the Salesforce B2B catalogue (*member_service.Client satisfies it).
 type CatalogueSearcher interface {
+	GetB2BOrg(ctx context.Context, uid string) (*memberService.B2BOrg, error)
 	SearchB2BOrgs(ctx context.Context, name string, limit int) ([]*memberService.B2BOrg, bool, error)
 	FindB2BOrgsByDomain(ctx context.Context, website string, limit int) ([]*memberService.B2BOrg, bool, error)
 }
@@ -27,7 +29,7 @@ type CatalogueSearcher interface {
 var ErrSearchFilter = errors.New("unsupported organization search filter")
 
 // lookupPage is how many catalogue matches a lookup reads to tell one match from several
-const lookupPage = 50
+const lookupPage = 1000
 
 var catalogueSearcher CatalogueSearcher
 
@@ -58,7 +60,9 @@ func (osc *Client) SearchOrganizations(ctx context.Context, orgName, websiteName
 	exactName := ""
 	if filter = strings.TrimSpace(filter); filter != "" {
 		field, value, ok := strings.Cut(filter, " eq ")
-		value = strings.Trim(strings.TrimSpace(value), "'")
+		if value = strings.TrimSpace(value); len(value) > 1 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") {
+			value = value[1 : len(value)-1]
+		}
 		switch field = strings.ToLower(strings.TrimSpace(field)); {
 		case ok && value != "" && field == "name":
 			orgName, exactName = value, value
@@ -95,19 +99,20 @@ func (osc *Client) SearchOrganizations(ctx context.Context, orgName, websiteName
 
 // LookupOrganization is SearchOrgLookup, read from the Salesforce B2B catalogue when that switch is on: a website
 // resolves to the one organization that has it as primary domain, a name to the one organization of exactly that
-// name; no match or several matches are the Organization Service's not-found answer.
+// name; no match, several matches or more matches than one page are the Organization Service's not-found answer.
 func (osc *Client) LookupOrganization(ctx context.Context, orgName, websiteName *string) (*organizations.LookupOK, error) {
 	if !CatalogueSearchEnabled() {
 		return osc.SearchOrgLookup(ctx, orgName, websiteName)
 	}
 	name, website := strings.TrimSpace(utils.StringValue(orgName)), strings.TrimSpace(utils.StringValue(websiteName))
 	var found []*memberService.B2BOrg
+	var more bool
 	var err error
 	if website != "" {
-		found, _, err = organizationSearcher().FindB2BOrgsByDomain(ctx, website, lookupPage)
+		found, more, err = organizationSearcher().FindB2BOrgsByDomain(ctx, website, lookupPage)
 	} else {
 		var named []*memberService.B2BOrg
-		named, _, err = organizationSearcher().SearchB2BOrgs(ctx, name, lookupPage)
+		named, more, err = organizationSearcher().SearchB2BOrgs(ctx, name, lookupPage)
 		for _, org := range named {
 			if org != nil && strings.EqualFold(strings.TrimSpace(org.Name), name) {
 				found = append(found, org)
@@ -117,7 +122,7 @@ func (osc *Client) LookupOrganization(ctx context.Context, orgName, websiteName 
 	if err != nil {
 		return nil, err
 	}
-	if len(found) != 1 || found[0] == nil {
+	if more || len(found) != 1 || found[0] == nil {
 		return nil, organizations.NewLookupNotFound()
 	}
 	org := catalogueOrganization(found[0])
@@ -129,6 +134,34 @@ func (osc *Client) LookupOrganization(ctx context.Context, orgName, websiteName 
 		Sector:    org.Sector,
 		Employees: org.Employees,
 	}}, nil
+}
+
+// CatalogueAccount reads one Account from the Salesforce B2B catalogue for the organization search, whatever the
+// organization-read switch says; nil when the catalogue has no such Account.
+func (osc *Client) CatalogueAccount(ctx context.Context, orgID string) (*models.Organization, error) {
+	searcher := organizationSearcher()
+	sfid, valid := memberService.SFID18(orgID)
+	if searcher == nil || !valid || !strings.HasPrefix(sfid, "001") {
+		return nil, nil
+	}
+	org, err := searcher.GetB2BOrg(ctx, sfid)
+	if err != nil {
+		var authErr *memberService.AuthError
+		if errors.Is(err, memberService.ErrOrgNotFound) || errors.Is(err, memberService.ErrInvalidSFID) ||
+			(errors.As(err, &authErr) && authErr.Status == http.StatusForbidden && !authErr.Token) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if org == nil {
+		return nil, nil
+	}
+	if returned, ok := memberService.SFID18(org.UID); !ok || returned != sfid {
+		return nil, fmt.Errorf("member-service returned a different organization for %s", sfid)
+	}
+	account := *org
+	account.UID = sfid
+	return catalogueOrganization(&account), nil
 }
 
 func catalogueOrganization(org *memberService.B2BOrg) *models.Organization {

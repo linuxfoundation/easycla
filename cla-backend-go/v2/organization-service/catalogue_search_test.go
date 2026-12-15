@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,16 @@ type strictSearcher struct {
 	orgs      []*memberService.B2BOrg
 	more      bool
 	err       error
+	account   *memberService.B2BOrg
 	calls     []string
+}
+
+func (s *strictSearcher) GetB2BOrg(_ context.Context, uid string) (*memberService.B2BOrg, error) {
+	if s.forbidden {
+		s.t.Errorf("the catalogue must not be read, got %q", uid)
+	}
+	s.calls = append(s.calls, "get:"+uid)
+	return s.account, s.err
 }
 
 func (s *strictSearcher) SearchB2BOrgs(_ context.Context, name string, _ int) ([]*memberService.B2BOrg, bool, error) {
@@ -137,6 +147,7 @@ func TestSearchOrganizationsInTheCatalogue(t *testing.T) {
 		{name: "name eq keeps the exact name", filter: "name eq infosys limited", wantCalls: []string{"name:infosys limited"}, wantIDs: []string{readOrgSFID}},
 		{name: "name eq takes a quoted value", filter: " Name eq 'Infosys BPM' ", wantCalls: []string{"name:Infosys BPM"}, wantIDs: []string{readOrgSFID2}},
 		{name: "website eq finds by domain", filter: "website eq infosys.com", wantCalls: []string{"website:infosys.com"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
+		{name: "name eq keeps an apostrophe of the name", filter: "name eq Infosys'", wantCalls: []string{"name:Infosys'"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			searcher := &strictSearcher{t: t, orgs: both}
@@ -199,6 +210,13 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 		assert.Equal(t, readOrgSFID, found.Payload.ID)
 		assert.Equal(t, []string{"name:infosys limited"}, searcher.calls)
 	})
+	t.Run("on answers not found for a name with more matches than one page", func(t *testing.T) {
+		setCatalogueSearch(t, true, &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueInfosys}, more: true})
+		found, err := GetClient().LookupOrganization(context.Background(), &name, &none)
+		var notFound *organizations.LookupNotFound
+		assert.True(t, errors.As(err, &notFound), "got %v", err)
+		assert.Nil(t, found)
+	})
 	for label, orgs := range map[string][]*memberService.B2BOrg{
 		"no match":        nil,
 		"several matches": {catalogueInfosys, catalogueInfosysBPM},
@@ -217,5 +235,50 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 		found, err := GetClient().LookupOrganization(context.Background(), nil, &website)
 		assert.ErrorIs(t, err, failure)
 		assert.Nil(t, found)
+	})
+}
+
+func TestCatalogueAccount(t *testing.T) {
+	t.Run("an Account of the catalogue", func(t *testing.T) {
+		searcher := &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID[:15], Name: "Infosys Limited", Website: "http://infosys.com"}}
+		setCatalogueSearch(t, true, searcher)
+		org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID[:15])
+		require.NoError(t, err)
+		require.NotNil(t, org)
+		assert.Equal(t, readOrgSFID, org.ID)
+		assert.Equal(t, readOrgSFID, org.SalesforceB2BAccountID)
+		assert.Equal(t, "Infosys Limited", org.Name)
+		assert.Equal(t, "http://infosys.com", org.Link)
+		assert.Equal(t, []string{"get:" + readOrgSFID}, searcher.calls)
+	})
+	for label, failure := range map[string]error{
+		"an unknown Account":         memberService.ErrOrgNotFound,
+		"an Account it may not read": &memberService.AuthError{Status: http.StatusForbidden},
+	} {
+		t.Run("nothing for "+label, func(t *testing.T) {
+			setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
+			org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID)
+			require.NoError(t, err)
+			assert.Nil(t, org)
+		})
+	}
+	t.Run("nothing for an id that is no Account id, without a read", func(t *testing.T) {
+		setCatalogueSearch(t, true, &strictSearcher{t: t, forbidden: true})
+		org, err := GetClient().CatalogueAccount(context.Background(), "lfbd1c2b3a4d5e6f7a8")
+		require.NoError(t, err)
+		assert.Nil(t, org)
+	})
+	t.Run("a failure of the catalogue is returned", func(t *testing.T) {
+		failure := errors.New("member-service: GET /b2b_orgs/{uid} returned 502")
+		setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
+		org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID)
+		assert.ErrorIs(t, err, failure)
+		assert.Nil(t, org)
+	})
+	t.Run("another Account than the one asked for is an error", func(t *testing.T) {
+		setCatalogueSearch(t, true, &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID2, Name: "Google LLC"}})
+		org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID)
+		require.Error(t, err)
+		assert.Nil(t, org)
 	})
 }

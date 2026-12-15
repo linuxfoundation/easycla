@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/golang/mock/gomock"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
@@ -27,7 +29,20 @@ type searchCatalogue struct {
 	t         *testing.T
 	forbidden bool
 	orgs      []*memberService.B2BOrg
+	more      bool
+	account   *memberService.B2BOrg
 	calls     []string
+}
+
+func (c *searchCatalogue) GetB2BOrg(_ context.Context, uid string) (*memberService.B2BOrg, error) {
+	if c.forbidden {
+		c.t.Errorf("the catalogue must not be read, got %q", uid)
+	}
+	c.calls = append(c.calls, "get:"+uid)
+	if c.account == nil {
+		return nil, memberService.ErrOrgNotFound
+	}
+	return c.account, nil
 }
 
 func (c *searchCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) ([]*memberService.B2BOrg, bool, error) {
@@ -35,7 +50,7 @@ func (c *searchCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) (
 		c.t.Errorf("the catalogue must not be searched, got name %q", name)
 	}
 	c.calls = append(c.calls, "name:"+name)
-	return c.orgs, false, nil
+	return c.orgs, c.more, nil
 }
 
 func (c *searchCatalogue) FindB2BOrgsByDomain(_ context.Context, website string, _ int) ([]*memberService.B2BOrg, bool, error) {
@@ -167,4 +182,53 @@ func TestSearchOrganizationByNameReadsTheCatalogue(t *testing.T) {
 		assert.False(t, *result.List[0].HasB2bAccount)
 		assert.Equal(t, []string{"GET /organization-service/v1/orgs/search"}, orgServiceSearches(transport))
 	})
+}
+
+// a company created a moment ago that the catalogue search does not list yet is read from the catalogue by its id
+func TestSearchOrganizationByNameAddsANewCompanyFromTheCatalogue(t *testing.T) {
+	const (
+		newSFID      = "0014100000Te2QjAAJ"
+		newCompanyID = "5d2c4f1a-7b3e-4c9d-8a6f-1e2d3c4b5a69"
+	)
+	listed := []*memberService.B2BOrg{{UID: resolveSFID, Name: "Acme New Holdings"}}
+	account := &memberService.B2BOrg{UID: newSFID, Name: "Acme New", Website: "http://acmenew.invalid"}
+	for _, tc := range []struct {
+		name    string
+		more    bool
+		account *memberService.B2BOrg
+		wantB2B bool
+		wantWeb string
+	}{
+		{name: "not indexed yet", account: account, wantB2B: true, wantWeb: "http://acmenew.invalid"},
+		{name: "beyond the page of the search", more: true, account: account, wantB2B: true, wantWeb: "http://acmenew.invalid"},
+		{name: "an Account the catalogue does not have"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := setupResolveHTTP(t, nil, `{"Data":[],"Metadata":{"TotalSize":0,"Offset":0,"PageSize":1000}}`)
+			searcher := &searchCatalogue{t: t, orgs: listed, more: tc.more, account: tc.account}
+			setCatalogueSearch(t, true, searcher)
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			repo := mock_company.NewMockIRepository(ctrl)
+			repo.EXPECT().GetCompanyByExternalID(gomock.Any(), resolveSFID).Return(nil, &utils.CompanyNotFound{CompanySFID: resolveSFID})
+			repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(&models.Company{CompanyID: newCompanyID, CompanyExternalID: newSFID, CompanyName: "Acme New",
+				Created: strfmt.DateTime(time.Now().Add(-time.Minute))}, nil)
+			repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil)
+
+			result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme New", "", false, "")
+
+			require.NoError(t, err)
+			require.Len(t, result.List, 2)
+			added := result.List[0]
+			assert.Equal(t, newSFID, added.OrganizationID)
+			assert.Equal(t, "Acme New", added.OrganizationName)
+			assert.Equal(t, tc.wantWeb, added.OrganizationWebsite)
+			require.NotNil(t, added.HasB2bAccount)
+			assert.Equal(t, tc.wantB2B, *added.HasB2bAccount)
+			assert.Equal(t, []string{"name:Acme New", "get:" + newSFID}, searcher.calls)
+			for _, call := range transport.recorded() {
+				assert.NotContains(t, call, "/organization-service/", "the Organization Service must not be called")
+			}
+		})
+	}
 }

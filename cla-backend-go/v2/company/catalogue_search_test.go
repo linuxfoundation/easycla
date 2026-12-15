@@ -32,6 +32,11 @@ type lookupCatalogue struct {
 	calls     []string
 }
 
+func (c *lookupCatalogue) GetB2BOrg(_ context.Context, uid string) (*memberService.B2BOrg, error) {
+	c.t.Errorf("the lookup must not read an Account by id, got %q", uid)
+	return nil, memberService.ErrOrgNotFound
+}
+
 func (c *lookupCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) ([]*memberService.B2BOrg, bool, error) {
 	if c.forbidden {
 		c.t.Errorf("the catalogue must not be searched, got name %q", name)
