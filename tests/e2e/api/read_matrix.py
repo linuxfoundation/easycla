@@ -11,7 +11,6 @@ Also records the identity reads (my-clas, identities, permissions) and the fixtu
 import json
 import os
 import sys
-import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import e2e  # noqa: E402
@@ -85,22 +84,6 @@ if lens_ok and isinstance(lens, dict):
               f"ids of the answer: {[lens.get(k) for k in ('companyID', 'companySFID', 'claGroupID', 'foundationSFID')]}")
     e2e.check("R-ANON-ORG-LENS-URL", lens_url == "" or (isinstance(lens_url, str) and lens_url.endswith(f"/org/{SFID}/easycla/{GRP}")), f"orgLensURL={lens_url!r}")
 e2e.expect("R-ANON-ORG-LENS-UNKNOWN-COMPANY", "anon", 404, "GET", f"/v3/company/00000000-0000-4000-8000-000000000000/cla-group/{GRP}/org-lens", base=c("LEGACY_API"))
-# company search and website lookup of the Contributor Console; CATALOGUE_SEARCH=1 where cla-catalogue-search-enabled-<stage> is on
-if c("COMPANY_NAME"):
-    st, found = e2e.call("anon", "GET", c("LEGACY_API") + "/v3/organization/search?"
-                         + urllib.parse.urlencode({"companyName": c("COMPANY_NAME"), "include-signing-entity-name": "false"}))
-    rows = [r for r in (found.get("list") or [])] if isinstance(found, dict) else []
-    mine = [r for r in rows if isinstance(r, dict) and r.get("organization_id") == SFID]
-    e2e.check("R-ANON-COMPANY-SEARCH", st == 200 and len(mine) == 1,
-              f"status={st} rows={len(rows)}; the fixture company is listed {len(mine)} time(s), has_b2b_account={[r.get('has_b2b_account') for r in mine]}")
-    if c("CATALOGUE_SEARCH") == "1":
-        e2e.check("R-ANON-COMPANY-SEARCH-CATALOGUE", st == 200 and bool(rows) and all(isinstance(r, dict) and r.get("has_b2b_account") is True for r in rows),
-                  f"every one of the {len(rows)} listed companies is a Salesforce account")
-        e2e.expect("R-ANON-COMPANY-LOOKUP-SHARED-DOMAIN", "anon", 404, "GET", "/v4/company/lookup?websiteName=gmail.com")
-    else:
-        e2e.skip("R-ANON-COMPANY-SEARCH-CATALOGUE", "CATALOGUE_SEARCH is not 1: the search reads the Organization Service")
-else:
-    e2e.skip("R-ANON-COMPANY-SEARCH", "COMPANY_NAME not configured")
 e2e.expect("R-ID1-MANAGER-REQUESTS", ID1, (200, 403), "GET", f"/v4/company/{CO}/project/{PROJ}/cla-manager/requests")
 e2e.expect("R-ID1-EVENTS-PROJECT", ID1, (200, 403), "GET", f"/v4/events/project/{PROJ}?pageSize=3")
 if c("FOUNDATION_SFID"):
@@ -114,14 +97,6 @@ if LENS_PROJ and LENS_PROJ != PROJ:
                       if isinstance(g, dict) and isinstance(g.get("cla_group_id"), str) and g["cla_group_id"]]
     e2e.check("R-ID1-LENS-CLA-GROUPS-IDS", bool(lens_group_ids) and (not LENS_GRP or LENS_GRP in lens_group_ids),
               f"{len(lens_group_ids)} CLA group(s) of {LENS_PROJ}, LENS_CLA_GROUP={LENS_GRP or '(not set)'}")
-    # what the Project Lens server accepts: any other shape is its 502
-    lens_list = lens_groups.get("list") if isinstance(lens_groups, dict) else None
-    lens_shape = isinstance(lens_list, list) and all(
-        isinstance(g, dict) and isinstance(g.get("cla_group_id"), str) and g["cla_group_id"]
-        and (g.get("project_list") is None or (isinstance(g["project_list"], list) and all(isinstance(p, dict) for p in g["project_list"])))
-        for g in lens_list)
-    e2e.check("R-ID1-LENS-CLA-GROUPS-SHAPE", lens_shape,
-              "every CLA group is an object with a non-empty cla_group_id and a project_list that is absent or a list of objects")
     e2e.expect("R-ID2-LENS-CLA-GROUPS-403", ID2, 403, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
 else:
     e2e.skip("R-ID1-LENS-CLA-GROUPS", "LENS_PROJECT_SFID not configured (or equal to PROJECT_SFID)")

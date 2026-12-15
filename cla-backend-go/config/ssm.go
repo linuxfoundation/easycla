@@ -105,7 +105,6 @@ func optionalSSMKeys(stage string) []string {
 		fmt.Sprintf("cla-member-service-create-company-enabled-%s", stage),
 		fmt.Sprintf("cla-acs-direct-roles-enabled-%s", stage),
 		fmt.Sprintf("cla-member-service-read-org-enabled-%s", stage),
-		fmt.Sprintf("cla-catalogue-search-enabled-%s", stage),
 	}
 }
 
@@ -373,7 +372,6 @@ func loadSSMConfig(awsSession *session.Session, stage string) (Config, error) { 
 	loadCreateCompanyFlag(ssmClient, stage, &config, f)
 	loadACSDirectRolesFlag(ssmClient, stage, &config, f)
 	loadReadOrgFlag(ssmClient, stage, &config, f)
-	loadCatalogueSearchFlag(ssmClient, stage, &config, f)
 
 	return config, nil
 }
@@ -521,16 +519,6 @@ func loadReadOrgFlag(ssmClient ssmParameterReader, stage string, config *Config,
 		return
 	}
 	config.MemberService.ReadOrgEnabled = enabled
-}
-
-// loadCatalogueSearchFlag reads the organization-search switch: a missing, unreadable or malformed parameter keeps it off
-func loadCatalogueSearchFlag(ssmClient ssmParameterReader, stage string, config *Config, f logrus.Fields) {
-	enabled, err := getOptionalSSMBool(ssmClient, fmt.Sprintf("cla-catalogue-search-enabled-%s", stage), f)
-	if err != nil {
-		log.WithFields(f).WithError(err).Warn("organization-search switch unreadable - keeping the Organization Service path")
-		return
-	}
-	config.MemberService.CatalogueSearchEnabled = enabled
 }
 
 // getOptionalSSMBool reads an optional flag: a missing parameter is false, any other read failure is an error so

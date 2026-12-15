@@ -195,7 +195,7 @@ func enabledByEnvOrStage(envVar, stage string, defaultByStage [2]bool) bool {
 }
 
 func newMemberServiceClient(cfg config.Config) (*member_service.Client, error) {
-	if !cfg.MemberService.CreateCompanyEnabled && !cfg.ACSDirectCLARolesEnabled && !cfg.MemberService.ReadOrgEnabled && !cfg.MemberService.CatalogueSearchEnabled {
+	if !cfg.MemberService.CreateCompanyEnabled && !cfg.ACSDirectCLARolesEnabled && !cfg.MemberService.ReadOrgEnabled {
 		return nil, nil
 	}
 	return memberServiceClient(cfg)
@@ -473,9 +473,6 @@ func server(localMode bool) http.Handler {
 	utils.SetOrgLensLiveCheck(newOrgLensLiveCheck(configFile, members))
 	if configFile.MemberService.ReadOrgEnabled && members != nil {
 		organization_service.SetOrganizationCatalogue(members)
-	}
-	if configFile.MemberService.CatalogueSearchEnabled && members != nil {
-		organization_service.SetCatalogueSearcher(members)
 	}
 	if configFile.MemberService.CreateCompanyEnabled {
 		v2CompanyService.EnableMemberServiceCreate(members)
