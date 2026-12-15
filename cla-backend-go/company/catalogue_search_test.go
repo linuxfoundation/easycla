@@ -6,17 +6,25 @@ package company_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
 	"github.com/golang/mock/gomock"
+	"github.com/linuxfoundation/easycla/cla-backend-go/company"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
+	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations"
+	organizationOps "github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/organization"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	organizationService "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
@@ -229,6 +237,37 @@ func TestSearchOrganizationByNameAddsANewCompanyFromTheCatalogue(t *testing.T) {
 			for _, call := range transport.recorded() {
 				assert.NotContains(t, call, "/organization-service/", "the Organization Service must not be called")
 			}
+		})
+	}
+}
+
+// a filter the catalogue search does not know is the caller's error
+func TestSearchOrganizationHandlerRefusesAnUnknownFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "unknown filter", err: fmt.Errorf("%w: industry eq IT", organizationService.ErrSearchFilter), want: http.StatusBadRequest},
+		{name: "another failure", err: errors.New("query-service: GET /query/resources returned 502"), want: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			service := mock_company.NewMockIService(ctrl)
+			service.EXPECT().SearchOrganizationByName(gomock.Any(), "", "", false, "industry eq IT").Return(nil, tc.err)
+			api := operations.NewClaAPI(nil)
+			company.Configure(api, service, nil, false, nil)
+			filter := "industry eq IT"
+			recorder := httptest.NewRecorder()
+
+			api.OrganizationSearchOrganizationHandler.Handle(organizationOps.SearchOrganizationParams{
+				HTTPRequest:  httptest.NewRequest(http.MethodGet, "/v3/organization/search", nil),
+				DollarFilter: &filter,
+			}).WriteResponse(recorder, runtime.JSONProducer())
+
+			assert.Equal(t, tc.want, recorder.Code, recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), tc.err.Error())
 		})
 	}
 }
