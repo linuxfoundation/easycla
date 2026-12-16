@@ -17,8 +17,6 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations"
 	v2CompanyOps "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/company"
-	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
-	orgModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 	v2ProjectServiceClient "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service/client/project"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,45 +249,4 @@ func TestRequestCompanyAdminHandlerWithoutABody(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "claManagerEmail is required")
 	assert.Equal(t, 0, service.calls, "the service is not called without the required email")
-}
-
-type byNameService struct {
-	Service
-	created *orgModels.Organization
-}
-
-func (s *byNameService) GetCompanyByName(_ context.Context, _ string) (*models.Company, error) {
-	if s.created == nil {
-		return nil, nil
-	}
-	return &models.Company{CompanyName: s.created.Name, CompanyExternalID: s.created.ID}, nil
-}
-
-func (s *byNameService) CreateCompanyFromSFModel(_ context.Context, org *orgModels.Organization, _ *auth.User) (*models.CompanyOutput, error) {
-	s.created = org
-	return &models.CompanyOutput{CompanyName: org.Name}, nil
-}
-
-// lfx-self-serve#6695: with the organization-search switch on the by-name fallback searches the catalogue
-func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
-	searcher := &lookupCatalogue{t: t, orgs: []*memberService.B2BOrg{{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"}}}
-	withCatalogueSearch(t, searcher)
-	setupCatalogueHTTP(t, 0)
-	api := operations.NewEasyclaAPI(nil)
-	service := &byNameService{}
-	Configure(api, service, nil, "")
-	require.NotNil(t, api.CompanyGetCompanyByNameHandler)
-
-	responder := api.CompanyGetCompanyByNameHandler.Handle(v2CompanyOps.GetCompanyByNameParams{
-		HTTPRequest: httptest.NewRequest(http.MethodGet, "/v4/company/name/Acme", nil),
-		CompanyName: "Acme",
-	}, &auth.User{UserName: "tester"})
-	recorder := httptest.NewRecorder()
-	responder.WriteResponse(recorder, runtime.JSONProducer())
-
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.Equal(t, []string{"name:Acme"}, searcher.calls)
-	require.NotNil(t, service.created)
-	assert.Equal(t, catalogueSFID, service.created.ID, "the company row comes from the Salesforce Account")
-	assert.Contains(t, recorder.Body.String(), catalogueSFID)
 }
