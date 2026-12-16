@@ -276,6 +276,7 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 	orgs := []*memberService.B2BOrg{
 		{UID: testOtherCompanySFID, Name: "Acme Corp Labs", Website: "https://labs.acme.example"},
 		{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"},
+		{UID: testCompanySFID, Name: "'Acme Corp'", Website: "https://quoted.acme.example"},
 	}
 	byName := func(t *testing.T, name string) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
 		searcher := &lookupCatalogue{t: t, orgs: orgs}
@@ -302,6 +303,14 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		require.NotNil(t, service.created)
 		assert.Equal(t, catalogueSFID, service.created.ID, "the company row comes from the Salesforce Account of that name")
 		assert.Contains(t, recorder.Body.String(), catalogueSFID)
+	})
+
+	t.Run("apostrophes around a name belong to the name", func(t *testing.T) {
+		recorder, service, _ := byName(t, " 'Acme Corp' ")
+
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.NotNil(t, service.created)
+		assert.Equal(t, testCompanySFID, service.created.ID)
 	})
 
 	t.Run("a name that organizations only contain is not found and creates nothing", func(t *testing.T) {

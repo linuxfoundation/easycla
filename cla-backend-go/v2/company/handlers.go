@@ -486,7 +486,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				// the catalogue lists every organization whose name contains the text: only the exact name may become a company
 				filter := ""
 				if organization_service.CatalogueSearchEnabled() {
-					filter = "name eq " + params.CompanyName
+					filter = "name eq '" + strings.TrimSpace(params.CompanyName) + "'"
 				}
 				orgModels, _, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", filter, companyByNamePage)
 				if orgLookupErr != nil || len(orgModels) == 0 {
