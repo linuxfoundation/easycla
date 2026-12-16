@@ -123,6 +123,47 @@ if LENS_PROJ and LENS_PROJ != PROJ:
     e2e.check("R-ID1-LENS-CLA-GROUPS-SHAPE", lens_shape,
               "every CLA group is an object with a non-empty cla_group_id and a project_list that is absent or a list of objects")
     e2e.expect("R-ID2-LENS-CLA-GROUPS-403", ID2, 403, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
+    # the other reads PCC makes today and the Project Lens takes over: 200 with a project role, 403 without, 401 anonymous
+    lens_grp = LENS_GRP or (lens_group_ids[0] if lens_group_ids else "")
+    lens_row = next((g for g in lens_list or [] if isinstance(g, dict) and g.get("cla_group_id") == lens_grp), {})
+    e2e.check("R-ID1-LENS-CLA-GROUP-TEMPLATE", bool(lens_row) and all(lens_row.get(k) is None or isinstance(lens_row[k], str) for k in ("template_id", "icla_pdf_url", "ccla_pdf_url")),
+              f"template fields of CLA group {lens_grp[:8]}: " + ", ".join(f"{k}={'set' if lens_row.get(k) else 'empty'}" for k in ("template_id", "icla_pdf_url", "ccla_pdf_url")))
+    lens_projects = [p.get("project_sfid") for p in lens_row.get("project_list") or [] if isinstance(p, dict) and p.get("project_sfid")]
+    lens_p = LENS_PROJ if LENS_PROJ in lens_projects or not lens_projects else lens_projects[0]
+    lens_reads = [
+        ("GITHUB-ORGS", f"/v4/project/{LENS_PROJ}/github/organizations", 200),
+        ("GITHUB-REPOS", f"/v4/project/{LENS_PROJ}/github/repositories", 200),
+        ("GITLAB-ORGS", f"/v4/project/{LENS_PROJ}/gitlab/organizations", 200),
+        ("GITLAB-REPOS", f"/v4/project/{LENS_PROJ}/gitlab/repositories", 200),
+        ("EVENTS-FOUNDATION-CSV", f"/v4/events/foundation/{LENS_PROJ}/csv", 200),
+        ("EVENTS-PROJECT-CSV", f"/v4/events/project/{lens_p}/csv", 200),
+    ]
+    if lens_grp:
+        lens_reads += [
+            ("GERRITS", f"/v4/cla-group/{lens_grp}/project/{lens_p}/gerrits", 200),
+            ("ICLA-LIST", f"/v4/cla-group/{lens_grp}/icla/signatures?pageSize=5", 200),
+            ("ICLA-CSV", f"/v4/signatures/project/{lens_grp}/icla/csv", 200),
+            ("CCLA-CSV", f"/v4/signatures/project/{lens_grp}/ccla/csv", 200),
+            # 404 = no signed-document bundle built for the CLA group yet
+            ("ICLA-PDFS", f"/v4/signatures/project/{lens_grp}/icla/pdfs", (200, 404)),
+            ("CCLA-PDFS", f"/v4/signatures/project/{lens_grp}/ccla/pdfs", (200, 404)),
+        ]
+        if lens_row.get("ccla_enabled"):
+            lens_reads.append(("CORPORATE-CONTRIBUTORS", f"/v4/cla-group/{lens_grp}/corporate-contributors?companyID={CO}&pageSize=5", 200))
+    for cid, path, want in lens_reads:
+        e2e.expect(f"R-ID1-LENS-{cid}", ID1, want, "GET", path)
+        e2e.expect(f"R-ID2-LENS-{cid}-403", ID2, 403, "GET", path)
+        e2e.expect(f"R-ANON-LENS-{cid}", "anon", 401, "GET", path)
+    ok, templates = e2e.expect("R-ID1-TEMPLATES", ID1, 200, "GET", "/v4/template")
+    if ok:
+        e2e.check("R-ID1-TEMPLATES-SHAPE", isinstance(templates, list) and bool(templates) and all(isinstance(t, dict) and t.get("ID") and t.get("Name") for t in templates),
+                  f"{len(templates) if isinstance(templates, list) else 0} template(s), each with ID and Name")
+        if lens_row.get("template_id"):
+            e2e.check("R-ID1-LENS-TEMPLATE-NAME", any(t.get("ID") == lens_row["template_id"] for t in templates if isinstance(t, dict)),
+                      f"the template of CLA group {lens_grp[:8]} is in the template list")
+    e2e.expect("R-ANON-TEMPLATES", "anon", 401, "GET", "/v4/template")
+    e2e.expect("R-ID1-LENS-FOUNDATION-MAPPING", ID1, 200, "GET", f"/v4/foundation-mapping?foundationSFID={LENS_PROJ}")
+    e2e.expect("R-ANON-LENS-FOUNDATION-MAPPING", "anon", 401, "GET", f"/v4/foundation-mapping?foundationSFID={LENS_PROJ}")
 else:
     e2e.skip("R-ID1-LENS-CLA-GROUPS", "LENS_PROJECT_SFID not configured (or equal to PROJECT_SFID)")
 if CO2:
