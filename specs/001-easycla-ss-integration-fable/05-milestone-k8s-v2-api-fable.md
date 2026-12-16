@@ -98,7 +98,7 @@ If a separate Console is kept, it is rebuilt like for like in `lfx-easycla/front
 
 ## Which routes are rebuilt
 
-Not all of today's API is used. It defines 315 routes, counting each path and method. In Datadog's request counts from 2026-10-09 to 2026-12-16, 177 of them had no call at all, 37 had fewer than 10, and 101 had 10 or more. Of the 101, 14 serve only the Corporate CLA Console or the PCC module, which retire, and 20 have no caller identified yet.
+Not all of today's API is used. It defines 315 routes, counting each path and method. In Datadog's request counts from 2026-10-09 to 2026-12-16, 177 of them had no call at all, 37 had fewer than 10, and 101 had 10 or more. Of the 101, 68 have a caller that stays, 22 serve only UIs that retire, and 11 are called only by our own tests and scripts.
 
 The first capture is in [API usage, 2026-12-16](05-api-usage-2026-12-16.md): the used routes of each caller, and every route without traffic. It is built by [tools/api_usage.py](tools/api_usage.py) and repeated when the build starts, to see which routes lost their traffic after the old UIs retired.
 
