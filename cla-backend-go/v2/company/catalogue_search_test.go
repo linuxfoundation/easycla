@@ -29,6 +29,7 @@ type lookupCatalogue struct {
 	t         *testing.T
 	forbidden bool
 	orgs      []*memberService.B2BOrg
+	more      bool
 	calls     []string
 }
 
@@ -42,7 +43,7 @@ func (c *lookupCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) (
 		c.t.Errorf("the catalogue must not be searched, got name %q", name)
 	}
 	c.calls = append(c.calls, "name:"+name)
-	return c.orgs, false, nil
+	return c.orgs, c.more, nil
 }
 
 func (c *lookupCatalogue) FindB2BOrgsByDomain(_ context.Context, website string, _ int) ([]*memberService.B2BOrg, bool, error) {

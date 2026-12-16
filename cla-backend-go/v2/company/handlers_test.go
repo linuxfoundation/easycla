@@ -277,9 +277,11 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		{UID: testOtherCompanySFID, Name: "Acme Corp Labs", Website: "https://labs.acme.example"},
 		{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"},
 		{UID: testCompanySFID, Name: "'Acme Corp'", Website: "https://quoted.acme.example"},
+		{UID: "0014100000Te0001AAA", Name: "Twin Corp", Website: "https://one.twin.example"},
+		{UID: "0014100000Te0002AAA", Name: "Twin Corp", Website: "https://two.twin.example"},
 	}
-	byName := func(t *testing.T, name string) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
-		searcher := &lookupCatalogue{t: t, orgs: orgs}
+	byName := func(t *testing.T, name string, more bool) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
+		searcher := &lookupCatalogue{t: t, orgs: orgs, more: more}
 		withCatalogueSearch(t, searcher)
 		setupCatalogueHTTP(t, 0)
 		api := operations.NewEasyclaAPI(nil)
@@ -296,7 +298,7 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 	}
 
 	t.Run("the organization of exactly that name becomes the company", func(t *testing.T) {
-		recorder, service, searcher := byName(t, "acme corp")
+		recorder, service, searcher := byName(t, "acme corp", false)
 
 		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 		assert.Equal(t, []string{"name:acme corp"}, searcher.calls)
@@ -306,7 +308,7 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 	})
 
 	t.Run("apostrophes around a name belong to the name", func(t *testing.T) {
-		recorder, service, _ := byName(t, " 'Acme Corp' ")
+		recorder, service, _ := byName(t, " 'Acme Corp' ", false)
 
 		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 		require.NotNil(t, service.created)
@@ -314,10 +316,28 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 	})
 
 	t.Run("a name that organizations only contain is not found and creates nothing", func(t *testing.T) {
-		recorder, service, searcher := byName(t, "Acme")
+		recorder, service, searcher := byName(t, "Acme", false)
 
 		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
 		assert.Equal(t, []string{"name:Acme"}, searcher.calls)
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("two organizations of the same name: 404 that says ambiguous and names both, nothing created", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Twin Corp", false)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "organization name 'Twin Corp' is ambiguous - 2 organization(s) of exactly this name (0014100000Te0001AAA, 0014100000Te0002AAA)")
+		assert.Contains(t, recorder.Body.String(), "more matches than one search page: false")
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("more matches than one page: 404 that says ambiguous, nothing created", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Acme Corp", true)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "organization name 'Acme Corp' is ambiguous - 1 organization(s) of exactly this name ("+catalogueSFID+"), more matches than one search page: true")
 		assert.Nil(t, service.created)
 	})
 }
