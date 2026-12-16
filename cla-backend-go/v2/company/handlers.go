@@ -483,7 +483,12 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 			if err != nil || companyModel == nil {
 				log.WithFields(f).Warnf("unable to lookup company by name '%s' in local database. trying organization service...", params.CompanyName)
 				osClient := organization_service.GetClient()
-				orgModels, _, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", "", companyByNamePage)
+				// the catalogue lists every organization whose name contains the text: only the exact name may become a company
+				filter := ""
+				if organization_service.CatalogueSearchEnabled() {
+					filter = "name eq " + params.CompanyName
+				}
+				orgModels, _, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", filter, companyByNamePage)
 				if orgLookupErr != nil || len(orgModels) == 0 {
 					msg := fmt.Sprintf("unable to locate organization '%s' in the organization service", params.CompanyName)
 					log.WithFields(f).WithError(orgLookupErr).Warn(msg)

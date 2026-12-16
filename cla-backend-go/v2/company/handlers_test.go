@@ -270,26 +270,45 @@ func (s *byNameService) CreateCompanyFromSFModel(_ context.Context, org *orgMode
 	return &models.CompanyOutput{CompanyName: org.Name}, nil
 }
 
-// lfx-self-serve#6695: with the organization-search switch on the by-name fallback searches the catalogue
+// lfx-self-serve#6695: with the organization-search switch on the by-name fallback searches the catalogue and only
+// the organization of exactly that name becomes a company
 func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
-	searcher := &lookupCatalogue{t: t, orgs: []*memberService.B2BOrg{{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"}}}
-	withCatalogueSearch(t, searcher)
-	setupCatalogueHTTP(t, 0)
-	api := operations.NewEasyclaAPI(nil)
-	service := &byNameService{}
-	Configure(api, service, nil, "")
-	require.NotNil(t, api.CompanyGetCompanyByNameHandler)
+	orgs := []*memberService.B2BOrg{
+		{UID: testOtherCompanySFID, Name: "Acme Corp Labs", Website: "https://labs.acme.example"},
+		{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"},
+	}
+	byName := func(t *testing.T, name string) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
+		searcher := &lookupCatalogue{t: t, orgs: orgs}
+		withCatalogueSearch(t, searcher)
+		setupCatalogueHTTP(t, 0)
+		api := operations.NewEasyclaAPI(nil)
+		service := &byNameService{}
+		Configure(api, service, nil, "")
+		require.NotNil(t, api.CompanyGetCompanyByNameHandler)
+		responder := api.CompanyGetCompanyByNameHandler.Handle(v2CompanyOps.GetCompanyByNameParams{
+			HTTPRequest: httptest.NewRequest(http.MethodGet, "/v4/company/name/x", nil),
+			CompanyName: name,
+		}, &auth.User{UserName: "tester"})
+		recorder := httptest.NewRecorder()
+		responder.WriteResponse(recorder, runtime.JSONProducer())
+		return recorder, service, searcher
+	}
 
-	responder := api.CompanyGetCompanyByNameHandler.Handle(v2CompanyOps.GetCompanyByNameParams{
-		HTTPRequest: httptest.NewRequest(http.MethodGet, "/v4/company/name/Acme", nil),
-		CompanyName: "Acme",
-	}, &auth.User{UserName: "tester"})
-	recorder := httptest.NewRecorder()
-	responder.WriteResponse(recorder, runtime.JSONProducer())
+	t.Run("the organization of exactly that name becomes the company", func(t *testing.T) {
+		recorder, service, searcher := byName(t, "acme corp")
 
-	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	assert.Equal(t, []string{"name:Acme"}, searcher.calls)
-	require.NotNil(t, service.created)
-	assert.Equal(t, catalogueSFID, service.created.ID, "the company row comes from the Salesforce Account")
-	assert.Contains(t, recorder.Body.String(), catalogueSFID)
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		assert.Equal(t, []string{"name:acme corp"}, searcher.calls)
+		require.NotNil(t, service.created)
+		assert.Equal(t, catalogueSFID, service.created.ID, "the company row comes from the Salesforce Account of that name")
+		assert.Contains(t, recorder.Body.String(), catalogueSFID)
+	})
+
+	t.Run("a name that organizations only contain is not found and creates nothing", func(t *testing.T) {
+		recorder, service, searcher := byName(t, "Acme")
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Equal(t, []string{"name:Acme"}, searcher.calls)
+		assert.Nil(t, service.created)
+	})
 }

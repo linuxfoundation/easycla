@@ -126,7 +126,8 @@ if LENS_PROJ and LENS_PROJ != PROJ:
     # the other reads PCC makes today and the Project Lens takes over: 200 with a project role, 403 without, 401 anonymous
     lens_grp = LENS_GRP or (lens_group_ids[0] if lens_group_ids else "")
     lens_row = next((g for g in lens_list or [] if isinstance(g, dict) and g.get("cla_group_id") == lens_grp), {})
-    e2e.check("R-ID1-LENS-CLA-GROUP-TEMPLATE", bool(lens_row) and all(lens_row.get(k) is None or isinstance(lens_row[k], str) for k in ("template_id", "icla_pdf_url", "ccla_pdf_url")),
+    e2e.check("R-ID1-LENS-CLA-GROUP-TEMPLATE", bool(lens_row) and all(isinstance(lens_row.get(k), str) for k in ("icla_pdf_url", "ccla_pdf_url"))
+              and (lens_row.get("template_id") is None or isinstance(lens_row["template_id"], str)),
               f"template fields of CLA group {lens_grp[:8]}: " + ", ".join(f"{k}={'set' if lens_row.get(k) else 'empty'}" for k in ("template_id", "icla_pdf_url", "ccla_pdf_url")))
     lens_projects = [p.get("project_sfid") for p in lens_row.get("project_list") or [] if isinstance(p, dict) and p.get("project_sfid")]
     lens_p = LENS_PROJ if LENS_PROJ in lens_projects or not lens_projects else lens_projects[0]
@@ -139,17 +140,20 @@ if LENS_PROJ and LENS_PROJ != PROJ:
         ("EVENTS-PROJECT-CSV", f"/v4/events/project/{lens_p}/csv", 200),
     ]
     if lens_grp:
-        lens_reads += [
-            ("GERRITS", f"/v4/cla-group/{lens_grp}/project/{lens_p}/gerrits", 200),
-            ("ICLA-LIST", f"/v4/cla-group/{lens_grp}/icla/signatures?pageSize=5", 200),
-            ("ICLA-CSV", f"/v4/signatures/project/{lens_grp}/icla/csv", 200),
-            ("CCLA-CSV", f"/v4/signatures/project/{lens_grp}/ccla/csv", 200),
-            # 404 = no signed-document bundle built for the CLA group yet
-            ("ICLA-PDFS", f"/v4/signatures/project/{lens_grp}/icla/pdfs", (200, 404)),
-            ("CCLA-PDFS", f"/v4/signatures/project/{lens_grp}/ccla/pdfs", (200, 404)),
-        ]
+        lens_reads.append(("GERRITS", f"/v4/cla-group/{lens_grp}/project/{lens_p}/gerrits", 200))
+        # a disabled agreement type answers before the authorization (200 empty list / CSV, 400 bundle); 404 = no bundle built yet
+        if lens_row.get("icla_enabled"):
+            lens_reads += [
+                ("ICLA-LIST", f"/v4/cla-group/{lens_grp}/icla/signatures?pageSize=5", 200),
+                ("ICLA-CSV", f"/v4/signatures/project/{lens_grp}/icla/csv", 200),
+                ("ICLA-PDFS", f"/v4/signatures/project/{lens_grp}/icla/pdfs", (200, 404)),
+            ]
         if lens_row.get("ccla_enabled"):
-            lens_reads.append(("CORPORATE-CONTRIBUTORS", f"/v4/cla-group/{lens_grp}/corporate-contributors?companyID={CO}&pageSize=5", 200))
+            lens_reads += [
+                ("CCLA-CSV", f"/v4/signatures/project/{lens_grp}/ccla/csv", 200),
+                ("CCLA-PDFS", f"/v4/signatures/project/{lens_grp}/ccla/pdfs", (200, 404)),
+                ("CORPORATE-CONTRIBUTORS", f"/v4/cla-group/{lens_grp}/corporate-contributors?companyID={CO}&pageSize=5", 200),
+            ]
     for cid, path, want in lens_reads:
         e2e.expect(f"R-ID1-LENS-{cid}", ID1, want, "GET", path)
         e2e.expect(f"R-ID2-LENS-{cid}-403", ID2, 403, "GET", path)
