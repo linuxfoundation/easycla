@@ -48,7 +48,8 @@ Reused from the two rewrites: chart and ArgoCD layout, the database migration jo
 |---|---|---|---|
 | Self Serve server (Me, Company and Project Lens, contributor signing) | The user's own v2 token. Heimdall checks the user's relation to the object | A flag moves the CLA module to the new API | Flip the flag back |
 | GitHub App | Public route. The service checks the webhook signature, as today | The App's webhook address is changed. It is one setting and can be changed through GitHub's API | Change it back |
-| GitLab | Public route. The service checks the secret that every hook carries | A job registers the hook of every enabled project again with the new address. The address is fixed per project when the hook is created | Run the job with the old address |
+| GitHub or GitLab login of a contributor | Self Serve sends the browser through the login. The service exchanges the one-time code with GitHub or GitLab itself | The Self Serve address is added to the login's callback addresses beforehand | Not needed |
+| GitLab | Public route. The service checks the secret that every hook carries | A job registers the hook of every enabled project (16 today) again with the new address. The address is fixed per project when the hook is created | Run the job with the old address |
 | DocuSign | Public route. The service confirms the envelope with DocuSign | New envelopes carry the new address. The address is stored per envelope, so the old `/v4` route forwards the callbacks of envelopes that are still open | Stop forwarding |
 | Gerrit login check ([Auth0 action](https://github.com/linuxfoundation/auth0-terraform/blob/main/src/actions/fetch_groups.js)) | Machine token that is a member of an OpenFGA team | The action is released with the new address | Release the old one |
 | Links in open pull requests and old e-mails | Public | The old API host redirects them. An open pull request keeps its old "Details" link until its check runs again | Remove the redirect |
@@ -60,10 +61,9 @@ Forwarding and redirecting need no outside help. The old `/v1` to `/v3` host is 
 
 A public route means the gateway lets the call through without a token and the service verifies it itself, the way Crowdfunding does for Stripe ([rule](https://github.com/linuxfoundation/lfx-crowdfunding/blob/main/backend/charts/lfx-crowdfunding-backend/templates/ruleset.yaml#L42-L52)).
 
-Four details that are easy to miss:
+Three details that are easy to miss:
 
 - **Redirects are for browsers.** Old links are redirected. Webhooks and callbacks are re-pointed or forwarded, never redirected: GitHub's documentation does not say that it follows a redirect.
-- **Proving the GitHub account.** Today the old API runs a GitHub login before the Console opens. Self Serve's own "Sign a CLA" entry uses the GitHub accounts linked to the LF login instead. Phase 0 decides which one the PR flow uses. The second needs no GitHub login in the new service, but some contributors must link their account first.
 - **GitHub's limits.** An event can be up to 25 MB and must be answered within 10 seconds. So the gateway's body limit (Crowdfunding uses 1 MiB) is set on purpose for the webhook route, and the route answers first and works afterwards.
 - **Missed webhooks.** GitHub does not retry a failed delivery, and it redelivers only events of the last 3 days. The switch keeps PR checks running and redelivers the events of that window right away.
 
@@ -76,13 +76,37 @@ Recommendation: **move the Contributor Console's screens into Self Serve, and do
 - **What is left to build**: a landing page for the link on the PR check, the individual or company choice, ICLA signing, the employee acknowledgement with the company picker, and the Gerrit and GitLab variants.
 - **It can go live before the switch**, on today's API, behind a flag, with today's Console as the fallback. The switch then has one caller fewer, and today's Console (Angular 13, out of support since 2023) can retire early.
 
-Three things must hold:
+### Signing from a pull request
 
-- **The product owner agrees.** On 2026-08-06 sending the PR flow into Self Serve was dropped as too disruptive for contributors who only want to pass a PR ([lfx-self-serve#1229](https://github.com/linuxfoundation/lfx-self-serve/issues/1229)). The answer to that concern is a page for signing only, without the lens navigation and with the same steps as today.
-- **GitLab account linking is live in Self Serve** ([lfx-self-serve#5671](https://github.com/linuxfoundation/lfx-self-serve/issues/5671)). Today Self Serve cannot start a GitLab signing.
-- **Contributors are not slowed down.** Phase 0 measures how many signers already have their GitHub account linked to their LF login.
+It stays as today for the contributor: one click on the PR check, and EasyCLA knows which GitHub account is signed in in that browser.
+
+1. The link on the PR check opens the signing page in Self Serve. The contributor logs in with the LF account, as today.
+2. Self Serve sends the browser through GitHub's login. It is silent when the contributor has approved it before.
+3. GitHub answers with a one-time code. The CLA service exchanges it with GitHub, and so learns the account and its e-mail addresses itself. It does not take them from Self Serve.
+4. The page shows what is missing for this pull request. The contributor signs and returns to the pull request.
+
+Only a GitHub login can tell which account is signed in. The GitHub accounts linked to the LF login cannot, and relying on them would add a linking step and the cases where an account is linked to another LF login. GitLab works the same way, so the PR flow does not wait for GitLab account linking in Self Serve.
+
+Before the switch, the page works on today's API with today's login step.
+
+### Open points
+
+- **Product owner.** This is suggested to the product owner. On 2026-08-06 sending the PR flow into Self Serve was dropped as too disruptive for contributors who only want to pass a PR ([lfx-self-serve#1229](https://github.com/linuxfoundation/lfx-self-serve/issues/1229)). Two things are different now: the Console has to be replaced anyway, and the page is for signing only, without the lens navigation and with the same steps as today.
+- **GitLab and Gerrit are small.** In the last 12 months 3 ICLAs were signed through GitLab and 15 through Gerrit, against about 11,400 from GitHub pull requests. They are built after the GitHub flow.
 
 If a separate Console is kept, it is rebuilt like for like in `lfx-easycla/frontend`, as both rewrites did with their UI. Today's Console cannot stay as it is: the new API needs another token and another login hand-off, and all 21 of its calls change.
+
+## Which routes are rebuilt
+
+Not all of today's API is used. It has about 290 routes. In Datadog's request counts (complete since 2026-10-09), only 145 route and method pairs had 10 or more calls, and 77 had 100 or more. Some of those serve only the UIs that retire.
+
+The route list is built in three steps:
+
+1. **Start from the callers, not from the old API.** After M3.3 and M4 the callers are the Self Serve server, the contributor flow, GitHub, GitLab, DocuSign and the Gerrit check. Their calls are listed from their code.
+2. **Check against traffic.** A route with traffic that no listed caller explains gets its caller found first. A route without traffic is not rebuilt.
+3. **Consolidate by what the caller needs to do**, not route by route. Each need becomes a v2 route on its object: single-object reads and writes on the service, lists from the query service, one route per action. The old-to-new table lives in the new repo, as Mentorship's [route matrix](https://github.com/linuxfoundation/lfx-mentorship/blob/main/docs/rewrite/06-route-matrix.md) does.
+
+Rare actions, such as a new CLA Group or a template change, do not show in ten weeks of traffic. So the callers' code is the source, and traffic is only the check.
 
 ## Authorization
 
@@ -130,14 +154,14 @@ Not in M5:
 
 | # | Phase | What happens | Done when |
 |---|---|---|---|
-| 0 | Plan | First this plan and the architecture are reviewed with the architect and the team. Then the authorization model is designed. Alongside: the new repo, 90 days of route usage to fix the route list, and the checks below | Architecture and model are reviewed, the route list is agreed |
+| 0 | Plan | First this plan and the architecture are reviewed with the architect and the team. Then the authorization model is designed. Alongside: the new repo, the route list (see "Which routes are rebuilt"), and the checks below | Architecture and model are reviewed, the route list is agreed |
 | 1 | Build | The service in dev. The contributor flow goes first, because it does not wait for the model. In Self Serve, the contributor signing pages are built on today's API and released behind a flag | The E2E suite passes against the new system in dev |
 | 2 | Dev switch | The full switch in dev, as the first rehearsal | Dev runs only on the new system |
 | 3 | Production run | Step 3 above: deployed to production, test import, end-to-end tests through the test App, answers compared. The import is repeated and timed | An agreed number of days with no unexplained difference |
 | 4 | Switch | See below | The exit criteria start counting |
 | 5 | Clean-up | The old host names are pointed at the gateway, so forwarding no longer needs the old stacks. Then the old stacks, gateway config, ACS roles and today's Console are removed. DynamoDB is kept read-only, then archived | Nothing of the old deployment is left |
 
-Phase 0 also checks what could not be read from the code: the settings of the real GitHub App (they can be read only with the App's key), the number of GitLab projects that have a hook, how many signers have a linked GitHub account, and every part of today's system that still writes data while signing is paused (the PR check, GitLab token refresh, the user subscriber).
+Phase 0 also checks what could not be read from the code: the private settings of the GitHub App and of its login (the webhook and callback addresses, which only an organization admin can open), and every part of today's system that still writes data while signing is paused (the PR check, GitLab token refresh, the user subscriber).
 
 ### Switch
 
@@ -154,7 +178,7 @@ The point of no return is the first real change recorded in Postgres: a signatur
 
 | # | Decision | Recommendation | Who |
 |---|---|---|---|
-| 1 | Contributor flow: in Self Serve, or a separate Console | Self Serve, as a signing-only page that goes live before the switch. This reopens the decision of 2026-08-06 | Product owner, EasyCLA tech lead |
+| 1 | Contributor flow: in Self Serve, or a separate Console | Self Serve, as a signing-only page that goes live before the switch. Suggested to the product owner; it reverses the decision of 2026-08-06 | Product owner, EasyCLA tech lead |
 | 2 | Authorization model | Start from the table above. Settle M4's CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)) in the same design, so it is not built twice | Architect |
 | 3 | Who gains or loses access | Compare, then sign off the differences | Product owner |
 | 4 | After the point of no return | Fix forward. Today's data stays untouched as the record up to the switch | Product owner, engineering lead |
@@ -170,7 +194,6 @@ The point of no return is the first real change recorded in Postgres: a signatur
 | A signature is lost or imported wrongly | The import can be repeated, every signature is verified, and DynamoDB is not touched. The old bucket and DocuSign keep the signed documents; an employee acknowledgement exists only as a database row |
 | Today's system keeps changing while the new one is built (M4, fixes) | The route list is fixed in phase 0. After that, every change to today's API is also made in the new one |
 | Contributors meet a new signing page | Signing only, with the same steps. It goes live behind a flag before the switch, with today's Console as the fallback. Browser tests cover the three flows (ICLA, company, Gerrit) |
-| GitLab account linking in Self Serve is late | GitLab contributors stay on today's Console until it is live, and the switch waits for it |
 | An outside address breaks: open pull requests, unsigned envelopes, webhooks | The old addresses keep forwarding. Redelivery and the DocuSign check close the gap |
 | A caller nobody knows about | Route usage is measured in phase 0. After the switch the old addresses log every call they cannot forward |
 | The Corporate CLA Console or the PCC module is still live | The switch waits for [lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264) and for the end of M4's parallel period |
@@ -191,4 +214,6 @@ The point of no return is the first real change recorded in Postgres: a signatur
 - About 19 DynamoDB tables. Six Lambdas on DynamoDB streams, four on a schedule, one on SNS.
 - Contributor Console: Angular 13, 8 routes, 26 components, about 6,400 lines. 25 backend calls in one file, 4 of them unused.
 - Data (production, 2026-12-04): about 65,900 signed ICLAs, 82 CLA Groups, about 4,000 repositories.
+- Last 12 months (2026-12-16): about 11,400 ICLAs signed from GitHub pull requests, 15 through Gerrit, 3 through GitLab, and 362 CCLAs. 3,605 enabled GitHub repositories and 16 enabled GitLab projects.
+- Traffic in about ten weeks to 2026-12-16: about 7.2 million GitHub events, about 48,000 opens of the link on the PR check, about 5,000 ICLA signing requests.
 - The two rewrites: a Go service on Postgres and a Nuxt 4 frontend in one repo each. Mentorship took about ten weeks from first commit to cutover. EasyCLA is larger, because four outside systems call it and its signatures are legal records.
