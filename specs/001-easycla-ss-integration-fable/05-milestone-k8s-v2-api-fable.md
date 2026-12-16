@@ -22,7 +22,7 @@ The target is **the same behaviour**. Contributors, companies and project teams 
 
 Both rewrites went this way, and it fits EasyCLA.
 
-1. **Build the new system complete in dev.** A new Go service, structured like the two rewrites. The contributor screens move into Self Serve (see Contributor flow). The PR check, the signing flow and the approval rules are copied from `cla-backend-go` with their tests, not written again. The service offers only the routes today's callers use, not the about 290 routes of the three API generations.
+1. **Build the new system complete in dev.** A new Go service, structured like the two rewrites. The contributor screens move into Self Serve (see Contributor flow). The PR check, the signing flow and the approval rules are copied from `cla-backend-go` with their tests, not written again. The service offers only the routes today's callers use, not the 315 routes of the three API generations.
 2. **Copy the data one way.** An import from DynamoDB to Postgres that is safe to run again. Nothing is synced back and nothing is written twice.
 3. **Run it in production before anyone depends on it.** The new system is deployed to production and filled by a test import. It is tested end to end through a second GitHub App that is installed only on a test organization. Every environment already has its own GitHub App, so this is one more of the same. Its answers are compared with today's system: who is covered for which CLA Group, and what each list shows. Until the switch it posts nothing to real pull requests and sends no e-mail to real users.
 4. **Switch everything in one window.** Pause, last import, verify, switch the callers, test. Today's system and its data are not touched, so the way back stays open until the first real change in Postgres.
@@ -98,9 +98,9 @@ If a separate Console is kept, it is rebuilt like for like in `lfx-easycla/front
 
 ## Which routes are rebuilt
 
-Not all of today's API is used. It has about 290 routes. In Datadog's request counts from 2026-10-09 to 2026-12-16, only 106 had 10 or more calls, and 59 had 100 or more. Of the 106, 19 serve only the Corporate CLA Console or the PCC module, which retire, and 22 have no caller identified yet.
+Not all of today's API is used. It defines 315 routes, counting each path and method. In Datadog's request counts from 2026-10-09 to 2026-12-16, 177 of them had no call at all, 37 had fewer than 10, and 101 had 10 or more. Of the 101, 14 serve only the Corporate CLA Console or the PCC module, which retire, and 20 have no caller identified yet.
 
-The first capture, with the routes of each caller, is in [API usage, 2026-12-16](05-api-usage-2026-12-16.md). It is repeated when the build starts, to see which routes lost their traffic after the old UIs retired.
+The first capture is in [API usage, 2026-12-16](05-api-usage-2026-12-16.md): the used routes of each caller, and every route without traffic. It is built by [tools/api_usage.py](tools/api_usage.py) and repeated when the build starts, to see which routes lost their traffic after the old UIs retired.
 
 The route list is built in three steps:
 
@@ -212,7 +212,7 @@ The point of no return is the first real change recorded in Postgres: a signatur
 
 ## Numbers (2026-12-16)
 
-- API today: about 100 routes on `/v1` and `/v2`, 64 paths on `/v3`, 127 on `/v4`. About 65 places check permissions inside a handler.
+- API today: 315 routes, counting each path and method: 100 on `/v1` and `/v2`, 76 on `/v3`, 139 on `/v4`. About 65 places check permissions inside a handler.
 - About 19 DynamoDB tables. Six Lambdas on DynamoDB streams, four on a schedule, one on SNS.
 - Contributor Console: Angular 13, 8 routes, 26 components, about 6,400 lines. 25 backend calls in one file, 4 of them unused.
 - Data (production, 2026-12-04): about 65,900 signed ICLAs, 82 CLA Groups, about 4,000 repositories.
