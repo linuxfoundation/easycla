@@ -486,7 +486,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				orgModels, _, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", "", companyByNamePage)
 				if orgLookupErr != nil || len(orgModels) == 0 {
 					msg := fmt.Sprintf("unable to locate organization '%s' in the organization service", params.CompanyName)
-					log.WithFields(f).WithError(err).Warn(msg)
+					log.WithFields(f).WithError(orgLookupErr).Warn(msg)
 					return company.NewGetCompanyByNameNotFound().WithXRequestID(reqID).WithPayload(utils.ErrorResponseNotFound(reqID, msg))
 				}
 

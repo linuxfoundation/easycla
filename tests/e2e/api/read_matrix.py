@@ -158,7 +158,7 @@ if LENS_PROJ and LENS_PROJ != PROJ:
     if ok:
         e2e.check("R-ID1-TEMPLATES-SHAPE", isinstance(templates, list) and bool(templates) and all(isinstance(t, dict) and t.get("ID") and t.get("Name") for t in templates),
                   f"{len(templates) if isinstance(templates, list) else 0} template(s), each with ID and Name")
-        if lens_row.get("template_id"):
+        if isinstance(templates, list) and lens_row.get("template_id"):
             e2e.check("R-ID1-LENS-TEMPLATE-NAME", any(t.get("ID") == lens_row["template_id"] for t in templates if isinstance(t, dict)),
                       f"the template of CLA group {lens_grp[:8]} is in the template list")
     e2e.expect("R-ANON-TEMPLATES", "anon", 401, "GET", "/v4/template")
