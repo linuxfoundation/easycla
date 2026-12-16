@@ -328,16 +328,25 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		recorder, service, _ := byName(t, "Twin Corp", false)
 
 		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
-		assert.Contains(t, recorder.Body.String(), "organization name 'Twin Corp' is ambiguous - 2 organization(s) of exactly this name (0014100000Te0001AAA, 0014100000Te0002AAA)")
-		assert.Contains(t, recorder.Body.String(), "more matches than one search page: false")
+		assert.Contains(t, recorder.Body.String(), "organization name 'Twin Corp' is ambiguous - 2 organizations of exactly this name: 0014100000Te0001AAA, 0014100000Te0002AAA - no company created")
 		assert.Nil(t, service.created)
 	})
 
-	t.Run("more matches than one page: 404 that says ambiguous, nothing created", func(t *testing.T) {
+	t.Run("more matches than one page: 404 that says the search is incomplete, nothing created", func(t *testing.T) {
 		recorder, service, _ := byName(t, "Acme Corp", true)
 
 		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
-		assert.Contains(t, recorder.Body.String(), "organization name 'Acme Corp' is ambiguous - 1 organization(s) of exactly this name ("+catalogueSFID+"), more matches than one search page: true")
+		assert.Contains(t, recorder.Body.String(), "the search for organization name 'Acme Corp' is incomplete - more organizations match than one search page holds, of exactly this name on that page: "+catalogueSFID+" - no company created")
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("more matches than one page and none of exactly that name on it: incomplete, not ambiguous", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Acme", true)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "is incomplete - more organizations match than one search page holds, of exactly this name on that page: none - no company created")
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
 		assert.Nil(t, service.created)
 	})
 }

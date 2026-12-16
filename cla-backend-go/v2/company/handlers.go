@@ -502,8 +502,15 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 								ids = append(ids, org.ID)
 							}
 						}
-						msg = fmt.Sprintf("organization name '%s' is ambiguous - %d organization(s) of exactly this name (%s), more matches than one search page: %t - no company created",
-							params.CompanyName, len(orgModels), strings.Join(ids, ", "), more)
+						found := "none"
+						if len(ids) > 0 {
+							found = strings.Join(ids, ", ")
+						}
+						msg = fmt.Sprintf("organization name '%s' is ambiguous - %d organizations of exactly this name: %s - no company created", params.CompanyName, len(orgModels), found)
+						if more {
+							msg = fmt.Sprintf("the search for organization name '%s' is incomplete - more organizations match than one search page holds, of exactly this name on that page: %s - no company created",
+								params.CompanyName, found)
+						}
 					}
 					log.WithFields(f).WithError(orgLookupErr).Warn(msg)
 					return company.NewGetCompanyByNameNotFound().WithXRequestID(reqID).WithPayload(utils.ErrorResponseNotFound(reqID, msg))
