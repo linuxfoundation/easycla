@@ -4,7 +4,7 @@
 **Depends on**: M1 (identity mapping, SS `cla` module, My CLAs page) | **Retires**: nothing | **Effort**: M
 **Spec**: [spec.md](spec.md) | **Overview**: [00-overview-fable.md](00-overview-fable.md) | **API reference**: [docs/MY_CLAS_API.md](../../docs/MY_CLAS_API.md) | **Status semantics**: [docs/MY_CLAS_STATUS_MATRIX.md](../../docs/MY_CLAS_STATUS_MATRIX.md)
 
-> **Program scope**: the program aims to complete **M1–M3**. **M4 and M5 are not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
+> **Program scope**: the program aims to complete **M1–M4**. **M5 is not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
 
 ## Merge note (2026-09-01)
 

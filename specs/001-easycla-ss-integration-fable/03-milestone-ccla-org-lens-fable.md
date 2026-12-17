@@ -3,7 +3,7 @@
 **Status**: In progress (started 2026-09) | **Depends on**: M1–M2 (plumbing, My CLAs surface); the designee hand-off stays in the Contributor Console (reached via M2's sign entry) | **Retires**: Corporate CLA Console **and its GraphQL BFF** | **Effort**: XL
 **Spec**: [spec.md](spec.md) | **Overview**: [00-overview-fable.md](00-overview-fable.md)
 
-> **Program scope**: M3 is the **last planned milestone**. **M4 and M5 are not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
+> **Program scope**: M4 follows M3 (planned on 2026-12-04). **M5 is not planned yet** — see [00-overview-fable.md](00-overview-fable.md).
 
 ## Goal
 

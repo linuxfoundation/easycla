@@ -17,7 +17,7 @@
 | [04-milestone-project-lens-pcc-fable.md](04-milestone-project-lens-pcc-fable.md) | M4 — EasyCLA project administration in Project lens; remove from PCC |
 | [05-milestone-k8s-v2-api-fable.md](05-milestone-k8s-v2-api-fable.md) | M5 — EasyCLA API on Kubernetes as a V2 service; DynamoDB → Postgres evaluation |
 
-> **Program scope**: the program aims to complete **M1–M3** (M1 and M2 implemented and dark-launched; M3 in progress). **M4 and M5 are not planned yet** — they remain decision-gated and may never be implemented. Requirements below that are labelled M4 or M5 are specified but unscheduled. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+> **Program scope**: the program aims to complete **M1–M4** (M1 and M2 implemented and dark-launched; M3 in progress; M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains decision-gated and may never be implemented. Requirements below that are labelled M5 are specified but unscheduled. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -97,7 +97,7 @@ A CLA manager opens the Organization lens in Self Serve and manages everything t
 
 ### User Story 5 (Milestone 4) - Project admin configures EasyCLA in the Project lens (Priority: P5)
 
-A project administrator manages EasyCLA setup from Self Serve's Project lens instead of PCC: create/edit CLA groups (ICLA/CCLA/ICLA-required flags), manage CLA templates (preview and regenerate PDFs), connect GitHub organizations (EasyCLA GitHub App) and enroll repositories, manage Gerrit instances and GitLab groups, view/invalidate signatures, and view events. EasyCLA functionality is then removed from PCC.
+A project administrator manages EasyCLA setup from Self Serve's Project lens instead of PCC: create (LF staff only) and edit CLA groups (ICLA/CCLA flags), manage CLA templates (preview and regenerate PDFs), connect GitHub organizations (EasyCLA GitHub App) and enroll repositories, manage Gerrit instances and GitLab groups, view/invalidate signatures, and view events. EasyCLA functionality is then removed from PCC, after a limited parallel period.
 
 **Why this priority**: Admin-only audience, smallest user base, and PCC v1 continues to work meanwhile; sequenced after the org lens because it reuses its role-mapping and reporting patterns.
 
@@ -105,7 +105,7 @@ A project administrator manages EasyCLA setup from Self Serve's Project lens ins
 
 **Acceptance Scenarios**:
 
-1. **Given** a project admin, **When** they create a CLA group with a template in the Project lens, **Then** the CLA group functions identically to one created in PCC (PR gating, signing, PDFs).
+1. **Given** an LF staff project admin, **When** they create a CLA group with a template in the Project lens, **Then** the CLA group functions identically to one created in PCC (PR gating, signing, PDFs).
 2. **Given** a connected GitHub organization, **When** the admin enrolls/unenrolls repositories, **Then** EasyCLA enforcement follows within the same latency as PCC today.
 3. **Given** a user without project-admin authority, **When** they open the Project lens, **Then** EasyCLA administration is not accessible.
 
@@ -180,8 +180,8 @@ The platform team runs EasyCLA's APIs as an LFX V2 service on Kubernetes (replac
 
 **Milestone 4 (formerly M5) — Project lens EasyCLA administration; remove from PCC**
 
-- **FR-040**: The Project lens MUST reach parity with PCC EasyCLA administration: CLA group lifecycle (create/edit/delete, enrollment of projects), template selection/preview/regeneration, GitHub org connection (GitHub App install) and repository enrollment incl. enforce-all, Gerrit instance management, GitLab group management, ICLA/CCLA signature reporting incl. invalidation, approved-contributor reports, and events log with CSV export.
-- **FR-041**: Project-lens EasyCLA administration MUST be gated by project-level administrative authority equivalent to PCC's permission matrix.
+- **FR-040**: The Project lens MUST reach parity with PCC EasyCLA administration: CLA group lifecycle (create/edit, enrollment of projects), template selection/preview/regeneration, GitHub org connection (GitHub App install) and repository enrollment incl. enforce-all, Gerrit instance management, GitLab group management, ICLA/CCLA signature reporting incl. invalidation, approved-contributor reports, and events log with CSV export.
+- **FR-041**: Project-lens EasyCLA administration MUST be gated by project-level administrative authority equivalent to PCC's permission matrix. The planned exceptions are in [04](04-milestone-project-lens-pcc-fable.md): only LF staff can create a CLA Group, and PDF downloads and CSV exports are LF staff only.
 
 **Milestone 5 (formerly M6) — V2 service on Kubernetes (+ optional Postgres)**
 
@@ -210,7 +210,7 @@ The platform team runs EasyCLA's APIs as an LFX V2 service on Kubernetes (replac
 - **SC-002** (M2): *(revised 2026-08-04 — M2 no longer runs the signing ceremony in SS; implemented, measured post-launch)* ≥ 95% of contributors who start the new proactive picker in Self Serve are successfully handed off to the Contributor Console pre-scoped to the right CLA Group, without support intervention. *(Corrected 2026-09-01: SS does not select or pre-scope a sign type — it hands off a CLA Group and the Console's decision screen chooses ICLA vs ECLA, so "sign type" was not a measurable outcome of the hand-off.)* *(Original text, now superseded: "≥ 95% of contributors who start the ICLA flow from a PR link in Self Serve complete it without support intervention, matching or beating the Contributor Console's current completion rate; median time from PR link click to green check unchanged or better.")*
 - **SC-003** (former M3 — unscheduled): *(superseded 2026-09-01 — native contributor journeys in SS and Console decommission are not scheduled; see User Story 3)* All contributor journeys (individual, corporate-approved, corporate-not-approved, corporate-no-CCLA) completable in Self Serve; Contributor Console traffic reaches ~0 and the console is decommissioned.
 - **SC-004** (M3): Corporate Console regression checklist passes 100% in the Organization lens; Corporate Console decommissioned with no increase in CLA-related support tickets over the following quarter.
-- **SC-005** (M4): A new project can be fully CLA-onboarded in the Project lens without touching PCC; PCC EasyCLA module removed.
+- **SC-005** (M4): A new project can be fully CLA-onboarded in the Project lens without touching PCC; PCC shows a banner pointing to the lens, and its EasyCLA module is removed in a follow-up after a limited parallel period.
 - **SC-006** (M5): API cutover with zero lost webhook/callback events, error rate and p95 latency equal or better than the Lambda baseline over a 30-day window.
 - **SC-007** (program): No period during the migration in which a contributor is unable to sign or a PR is permanently blocked due to the migration (rollback switch demonstrated per milestone).
 
@@ -231,7 +231,7 @@ The platform team runs EasyCLA's APIs as an LFX V2 service on Kubernetes (replac
 
 - **UI-first approved**: migrate UIs onto the existing EasyCLA backend APIs first; backend modernization (now M5) in later phases — confirms Q3 below.
 - **Timeline**: target completion **Q3 / early Q4 2026** (tighter than the original end-of-Q4 framing) — argues for parallelizing M3/M4 design work early (Nuno adding SS placement placeholders now).
-- **M4 (formerly M5) is decision-gated**: whether PCC EasyCLA administration moves to Self Serve **or stays in PCC** is an open product decision (Kieran/Manish/Heather) — M4 scope is conditional until resolved; avoid SS/PCC duplication.
+- **M4 (formerly M5) is decision-gated**: whether PCC EasyCLA administration moves to Self Serve **or stays in PCC** is an open product decision (Kieran/Manish/Heather) — M4 scope is conditional until resolved; avoid SS/PCC duplication. **Resolved 2026-12-04**: it moves to the Self Serve Project Lens, see [04](04-milestone-project-lens-pcc-fable.md).
 - **Landing page retirement**: the standalone EasyCLA landing page (`easycla-landing-page`) was judged redundant — users reach the correct flow via the PR-check link directly. Originally attached to the old M3 decommission package; **now deferred** along with the Contributor Console's retirement (2026-09-01).
 - **Post-signing profile redirect**: after signing, redirect contributors to their SS profile to collect additional data (e.g., GitHub identity linking) without adding friction *before* signing — not part of the shipped M2 (the Console's return hand-off lands back on `/profile/clas`); candidate for a follow-up; synergizes with M1's identity mapping.
 - **LFID prerequisite confirmed**: account creation precedes CLA signing (matches the verified code behavior; Q1 below stands).
