@@ -49,7 +49,7 @@ Reused from the two rewrites: chart and ArgoCD layout, the database migration jo
 | Self Serve server (Me, Company and Project Lens, contributor signing) | The user's own v2 token. Heimdall checks the user's relation to the object | A flag moves the CLA module to the new API | Flip the flag back |
 | GitHub App | Public route. The service checks the webhook signature, as today | The App's webhook address is changed. It is one setting and can be changed through GitHub's API | Change it back |
 | GitHub or GitLab login of a contributor | Self Serve sends the browser through the login. The service exchanges the one-time code with GitHub or GitLab itself | The Self Serve address is added to the login's callback addresses beforehand | Not needed |
-| GitLab | Public route. The service checks the secret that every hook carries | A job registers the hook of every enabled project (16 today) again with the new address. The address is fixed per project when the hook is created | Run the job with the old address |
+| GitLab | Public route. The service checks the secret that every hook carries | A job changes the address of the existing hook of every enabled project (16 today), and does not add a second hook. The address is fixed per project when the hook is created | Run the job with the old address |
 | DocuSign | Public route. The service confirms the envelope with DocuSign | New envelopes carry the new address. The address is stored per envelope, so the old `/v4` route forwards the callbacks of envelopes that are still open | Stop forwarding |
 | Gerrit login check ([Auth0 action](https://github.com/linuxfoundation/auth0-terraform/blob/main/src/actions/fetch_groups.js)) | Machine token that is a member of an OpenFGA team | The action is released with the new address | Release the old one |
 | Links in open pull requests and old e-mails | Public | The old API host redirects them. An open pull request keeps its old "Details" link until its check runs again | Remove the redirect |
@@ -61,11 +61,12 @@ Forwarding and redirecting need no outside help. The old `/v1` to `/v3` host is 
 
 A public route means the gateway lets the call through without a token and the service verifies it itself, the way Crowdfunding does for Stripe ([rule](https://github.com/linuxfoundation/lfx-crowdfunding/blob/main/backend/charts/lfx-crowdfunding-backend/templates/ruleset.yaml#L42-L52)).
 
-Three details that are easy to miss:
+Four details that are easy to miss:
 
 - **Redirects are for browsers.** Old links are redirected. Webhooks and callbacks are re-pointed or forwarded, never redirected: GitHub's documentation does not say that it follows a redirect.
-- **GitHub's limits.** An event can be up to 25 MB and must be answered within 10 seconds. So the gateway's body limit (Crowdfunding uses 1 MiB) is set on purpose for the webhook route, and the route answers first and works afterwards.
+- **GitHub's limits.** An event can be up to 25 MB and must be answered within 10 seconds. So the gateway's body limit (Crowdfunding uses 1 MiB) is set on purpose for the webhook route, and the route stores the event, answers, and works afterwards.
 - **Missed webhooks.** GitHub does not retry a failed delivery, and it redelivers only events of the last 3 days. The switch keeps PR checks running and redelivers the events of that window right away.
+- **The check keeps its name.** The App, its `EasyCLA` commit status and the name of its check stay exactly as they are. Branch protection in many repositories requires them, so a new name would block merges.
 
 ## Contributor flow
 
@@ -75,6 +76,7 @@ Recommendation: **move the Contributor Console's screens into Self Serve, and do
 - **Self Serve already has most of the pieces**: the "Sign a CLA" entry with CLA Group search and account picker, GitHub account linking, DocuSign signing with its return page (Company Lens), "ask my CLA Managers", and the whole company side for a company that has no CCLA yet.
 - **What is left to build**: a landing page for the link on the PR check, the individual or company choice, ICLA signing, the employee acknowledgement with the company picker, and the Gerrit and GitLab variants.
 - **It can go live before the switch**, on today's API, behind a flag, with today's Console as the fallback. The switch then has one caller fewer, and today's Console (Angular 13, out of support since 2023) can retire early.
+- **Before the switch it calls the routes today's Console calls**, from one module of the Self Serve server: 11 on `/v4`, 3 on `/v3` and 7 on `/v1` and `/v2` (see the [usage snapshot](05-api-usage-2026-12-16.md)). The ten older ones are new for Self Serve, which calls only `/v4` today. They are a temporary dependency that ends at the switch. No route is added to today's API for this.
 
 ### Signing from a pull request
 
@@ -87,25 +89,29 @@ It stays as today for the contributor: one click on the PR check, and EasyCLA kn
 
 Only a GitHub login can tell which account is signed in. The GitHub accounts linked to the LF login cannot, and relying on them would add a linking step and the cases where an account is linked to another LF login. GitLab works the same way, so the PR flow does not wait for GitLab account linking in Self Serve.
 
+One rule covers both ways into the signing page: a signature binds only to an account proven by a login with GitHub or GitLab, either at signing (the PR flow) or when the account was linked to the LF login (the "Sign a CLA" entry in the Me Lens).
+
 Before the switch, the page works on today's API with today's login step.
 
 ### Open points
 
-- **Product owner.** This is suggested to the product owner. On 2026-08-06 sending the PR flow into Self Serve was dropped as too disruptive for contributors who only want to pass a PR ([lfx-self-serve#1229](https://github.com/linuxfoundation/lfx-self-serve/issues/1229)). Two things are different now: the Console has to be replaced anyway, and the page is for signing only, without the lens navigation and with the same steps as today.
+- **Product owner.** This is suggested to the product owner. On 2026-08-06 sending the PR flow into Self Serve was dropped as too disruptive for contributors who only want to pass a PR ([lfx-self-serve#1229](https://github.com/linuxfoundation/lfx-self-serve/issues/1229)). Two things are different now: the Console has to be replaced anyway, and the page is for signing only, without the lens navigation and with the same steps as today. The closed stories of that flow ([lfx-self-serve#1230](https://github.com/linuxfoundation/lfx-self-serve/issues/1230), [lfx-self-serve#1241](https://github.com/linuxfoundation/lfx-self-serve/issues/1241), [lfx-self-serve#1245](https://github.com/linuxfoundation/lfx-self-serve/issues/1245)) can be reopened.
+- **Way back.** The address that the PR check links to is one setting (P5 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md)). Setting it back sends contributors to today's Console again.
+- **Self Serve becomes part of every signature from a pull request**, about 11,400 ICLAs a year. Signing then depends on Self Serve being up.
 - **GitLab and Gerrit are small.** In the last 12 months 3 ICLAs were signed through GitLab and 15 through Gerrit, against about 11,400 from GitHub pull requests. They are built after the GitHub flow.
 
 If a separate Console is kept, it is rebuilt like for like in `lfx-easycla/frontend`, as both rewrites did with their UI. Today's Console cannot stay as it is: the new API needs another token and another login hand-off, and all 21 of its calls change.
 
 ## Which routes are rebuilt
 
-Not all of today's API is used. It defines 315 routes, counting each path and method. In Datadog's request counts from 2026-10-09 to 2026-12-16, 177 of them had no call at all, 37 had fewer than 10, and 101 had 10 or more. Of the 101, 68 have a caller that stays, 22 serve only UIs that retire, and 11 are called only by our own tests and scripts.
+Not all of today's API is used. It defines 315 routes, counting each path and method. In Datadog's request counts from 2026-10-09 to 2026-12-16, 175 of them had no call at all, 37 had fewer than 10, and 103 had 10 or more. Of the 103, 71 have a caller that stays, 21 serve only UIs that retire, and 11 are called only by our own tests and scripts.
 
 The first capture is in [API usage, 2026-12-16](05-api-usage-2026-12-16.md): the used routes of each caller, and every route without traffic. It is built by [tools/api_usage.py](tools/api_usage.py) and repeated when the build starts, to see which routes lost their traffic after the old UIs retired.
 
 The route list is built in three steps:
 
 1. **Start from the callers, not from the old API.** After M3.3 and M4 the callers are the Self Serve server, the contributor flow, GitHub, GitLab, DocuSign and the Gerrit check. Their calls are listed from their code.
-2. **Check against traffic.** A route with traffic that no listed caller explains gets its caller found first. A route without traffic is not rebuilt.
+2. **Check against traffic.** A route with traffic that no listed caller explains gets its caller found first. A route with no traffic and no remaining caller in code is not rebuilt.
 3. **Consolidate by what the caller needs to do**, not route by route. Each need becomes a v2 route on its object: single-object reads and writes on the service, lists from the query service, one route per action. The old-to-new table lives in the new repo, as Mentorship's [route matrix](https://github.com/linuxfoundation/lfx-mentorship/blob/main/docs/rewrite/06-route-matrix.md) does.
 
 Rare actions, such as a new CLA Group or a template change, do not show in ten weeks of traffic. So the callers' code is the source, and traffic is only the check.
@@ -118,17 +124,19 @@ Designed in phase 0, after this plan and the architecture are agreed. Starting p
 |---|---|
 | CLA Manager of a company for a CLA Group (ACS role) | `manager` on a new `ccla` object, linked to its company (`b2b_org`) and its CLA Group. This is the architect's direction from 2026-10-29 |
 | Project roles in ACS: program roles, LF staff roles, `admin`, `viewer` | Relations on a new `cla_group` object, derived from the project's existing `writer_guard` and `auditor_guard`, which are the Self Serve Manage and View roles |
-| CLA Maintainer (new in [M4](04-milestone-project-lens-pcc-fable.md)) | `maintainer` on `cla_group` |
+| CLA Maintainer (a new role, [lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812); see decision 7) | `maintainer` on `cla_group` |
 | Contributor | No relation. Routes that act only for the signed-in user; the identity comes from the token, never from the request |
 | Gerrit login check | `member` of a team |
+
+The design also covers four ACS roles that the code uses today and that have no row above: `cla-manager-designee`, `cla-signatory`, `company-admin` and `contact`. And it settles one difference in scope: an ACS grant is per company and project, while a `ccla` is per CLA Group.
 
 Three platform rules shape the architecture already ([service chart patterns](https://github.com/linuxfoundation/lfx-v2-helm/blob/main/docs/service-chart-patterns.md), [entity design](https://github.com/linuxfoundation/lfx-v2-helm/blob/main/docs/entity-design.md), and the architect's review of the Mentorship authorization guide in [lfx-mentorship#157](https://github.com/linuxfoundation/lfx-mentorship/pull/157)):
 
 - **The gateway decides.** The service makes no permission decisions, so every guarded route names its object, normally in the URL.
-- **Lists and search come from the platform query service**, which filters by permission. The CLA service publishes its records to the search index and itself offers single-object reads and writes. Which EasyCLA lists move there is part of the design, because signature lists hold personal data.
+- **Lists and search come from the platform query service**, which filters by permission. The CLA service publishes its records to the search index and itself offers single-object reads and writes. Which EasyCLA lists move there is part of the design, because signature lists hold personal data. My CLAs is the proposed exception: it stays a route on the service, which reads the signed-in user's identities from the auth service, because a signer has no relation and may have no LF username. This is to be confirmed with the architect.
 - **Signed PDFs are downloaded through the service**, not through storage links.
 
-Moving project rights from ACS roles to Self Serve roles changes who has access. Both lists are compared per project and per company before the switch, and the product owner signs off the differences. A one-off import writes the OpenFGA permissions from today's CLA Manager lists and roles, and a reconcile job keeps them correct, as in Crowdfunding.
+Moving project rights from ACS roles to Self Serve roles changes who has access. Both lists are compared per project and per company before the switch, and the product owner signs off the differences. The comparison also shows the CLA Managers who cannot be imported, and the cases where the CLA Manager list and the ACS roles disagree. A one-off import writes the OpenFGA permissions from today's CLA Manager lists and roles, and a reconcile job keeps them correct, as in Crowdfunding.
 
 ## Scope
 
@@ -142,7 +150,7 @@ Moving project rights from ACS roles to Self Serve roles changes who has access.
 | 6 | Project flow | CLA Groups, templates, repositories, signatures, activity log |
 | 7 | Background work | An outbox and NATS replace the six stream Lambdas; CronJobs replace the four scheduled Lambdas; e-mail goes through the platform e-mail service |
 | 8 | Callers | Self Serve server module with the contributor signing pages, Auth0 action, GitHub App and GitLab hook addresses |
-| 9 | Platform services | Projects come from the v2 Project Service and identities from the auth service, which also ends the temporary trust rule P10 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md) |
+| 9 | Platform services | Projects come from the v2 Project Service and users from the auth service, so the v1 Project Service and the v1 User Service are no longer called. This also ends the temporary trust rule P10 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md). New routes use v2 ids (project, `b2b_org`); Salesforce ids and EasyCLA's own company id are kept only to map the import |
 | 10 | Switch and clean-up | Rehearsals, production run, switch, forwarding from the old addresses, removal of the old stacks |
 
 Not in M5:
@@ -150,28 +158,28 @@ Not in M5:
 - New features or changed rules, except where a role cannot be mapped one to one.
 - A redesign of the signing steps.
 - Changes to other Self Serve screens.
-- Leaving the v1 Organization Service. That stays its own work ([lfx-self-serve#4993](https://github.com/linuxfoundation/lfx-self-serve/issues/4993)); the new service calls it for whatever is left.
+- Leaving the v1 Organization Service. That stays its own work ([lfx-self-serve#4993](https://github.com/linuxfoundation/lfx-self-serve/issues/4993)). The new service reads organizations through member-service from the start, which today's code can already do behind a switch, and calls the v1 Organization Service only for what member-service cannot do yet.
 
 ## Phases
 
 | # | Phase | What happens | Done when |
 |---|---|---|---|
 | 0 | Plan | First this plan and the architecture are reviewed with the architect and the team. Then the authorization model is designed. Alongside: the new repo, the route list (see "Which routes are rebuilt"), and the checks below | Architecture and model are reviewed, the route list is agreed |
-| 1 | Build | The service in dev. The contributor flow goes first, because it does not wait for the model. In Self Serve, the contributor signing pages are built on today's API and released behind a flag | The E2E suite passes against the new system in dev |
+| 1 | Build | The service in dev. The contributor flow goes first, because it does not wait for the model. In Self Serve, the contributor signing pages are built on today's API and released behind a flag. The E2E suite is tied to today's `/v3` and `/v4` routes, so it is ported to the new routes as part of the build | The ported E2E suite passes against the new system in dev |
 | 2 | Dev switch | The full switch in dev, as the first rehearsal | Dev runs only on the new system |
 | 3 | Production run | Step 3 above: deployed to production, test import, end-to-end tests through the test App, answers compared. The import is repeated and timed | An agreed number of days with no unexplained difference |
 | 4 | Switch | See below | The exit criteria start counting |
 | 5 | Clean-up | The old host names are pointed at the gateway, so forwarding no longer needs the old stacks. Then the old stacks, gateway config, ACS roles and today's Console are removed. DynamoDB is kept read-only, then archived | Nothing of the old deployment is left |
 
-Phase 0 also checks what could not be read from the code: the private settings of the GitHub App and of its login (the webhook and callback addresses, which only an organization admin can open), and every part of today's system that still writes data while signing is paused (the PR check, GitLab token refresh, the user subscriber).
+Phase 0 also checks what could not be read from the code: the private settings of the GitHub App and of its login (the webhook and callback addresses, which only an organization admin can open), and every part of today's system that still writes data while signing is paused (the PR check, GitLab token refresh, the user subscriber). It also matches every use of the v1 Project Service and the v1 User Service in today's code to its v2 counterpart.
 
 ### Switch
 
 1. **Pause** signing and management in today's system, with a maintenance message. PR checks keep running there.
 2. **Import** one last time into empty tables and **verify**: counts and content per table, every signature row by row, the copied PDFs.
 3. **Go or no-go.** Everything up to here is undone by lifting the pause.
-4. **Switch** the callers as in the table above.
-5. **Test**: a pull request, an ICLA, a CCLA and a Gerrit login.
+4. **Switch.** First everything in today's system that still writes (found in phase 0) is stopped, and its tables are imported once more. Then the callers switch as in the table above.
+5. **Test** with test accounts on a test CLA Group: a pull request, an ICLA, a CCLA and a Gerrit login. These records are not real changes.
 6. **Open and catch up**: GitHub events from the window are redelivered within GitHub's 3 days, open GitLab merge requests are checked again, and DocuSign is asked for the state of every open envelope.
 
 The point of no return is the first real change recorded in Postgres: a signature, an approval list entry, a CLA Manager. Before it, switching back is the "Way back" column. After it, problems are fixed forward, as in both rewrites.
@@ -181,11 +189,12 @@ The point of no return is the first real change recorded in Postgres: a signatur
 | # | Decision | Recommendation | Who |
 |---|---|---|---|
 | 1 | Contributor flow: in Self Serve, or a separate Console | Self Serve, as a signing-only page that goes live before the switch. Suggested to the product owner; it reverses the decision of 2026-08-06 | Product owner, EasyCLA tech lead |
-| 2 | Authorization model | Start from the table above. Settle M4's CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)) in the same design, so it is not built twice | Architect |
+| 2 | Authorization model | Start from the table above. The design includes the CLA Maintainer role, whichever milestone builds it (row 7) | Architect |
 | 3 | Who gains or loses access | Compare, then sign off the differences | Product owner |
 | 4 | After the point of no return | Fix forward. Today's data stays untouched as the record up to the switch | Product owner, engineering lead |
 | 5 | Pause of signing and management | Accept a short planned pause. Crowdfunding planned 45 to 60 minutes; the length here comes from the rehearsals | Product owner |
 | 6 | Approval to build | Decide when phase 0 is done | Engineering leadership |
+| 7 | CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)): built in M4 or in M5 | If the M5 build is approved, build the role once, on the new model, as part of M5, and do not build it on ACS for M4. If M5 is not approved, build it in M4 on ACS. It would be the one new feature in M5 | Product owner, EasyCLA tech lead |
 
 ## Risks
 

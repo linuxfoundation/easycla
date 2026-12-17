@@ -25,7 +25,6 @@ Nothing is checked out or changed. A caller repo that is not cloned is skipped.
 """
 
 import argparse
-import collections
 import json
 import pathlib
 import re
@@ -49,7 +48,7 @@ MANUAL = {
         "/v2/github/activity", "/v4/github/activity", "/v2/github/installation",
         "/v2/repository-provider/github/sign/{}/{}/{}", "/v2/user-from-session"},
     "GitLab (webhook, MR link, login)": {
-        "/v4/gitlab/events", "/v4/repository-provider/gitlab/sign/{}/{}/{}",
+        "/v4/gitlab/activity", "/v4/repository-provider/gitlab/sign/{}/{}/{}",
         "/v4/gitlab/oauth/callback", "/v4/gitlab/user/oauth/callback"},
     "DocuSign (callbacks, return to the PR)": {
         "/v4/signed/individual/{}/{}/{}", "/v4/signed/corporate/{}/{}",
@@ -73,7 +72,11 @@ ORDER = ["Self Serve server", "Contributor Console", "GitHub (webhook, PR link, 
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    # git grep ends with 1 when it finds nothing. Anything else is an error: a missing ref or file.
+    if done.returncode and not (args[0] == "grep" and done.returncode == 1):
+        raise SystemExit(f"git {' '.join(args)} failed in {repo}: {done.stderr.strip()}")
+    return done.stdout
 
 
 def segments(path):
@@ -131,8 +134,9 @@ def defined_routes(easycla, ref):
 
 
 def same(have, want):
-    """A literal segment fits. Datadog writes a file extension as "._asset"."""
-    return have == want or (have.endswith("._asset") and want.startswith(have[:-len("_asset")]))
+    """A literal segment fits. Datadog writes a file extension as "._asset" and swagger.json as "swagger"."""
+    return (have == want or (have.endswith("._asset") and want.startswith(have[:-len("_asset")]))
+            or (have == "swagger" and want == "swagger.json"))
 
 
 def best(routes, segs, method=None, observed=False):
@@ -299,6 +303,7 @@ def main():
     routes = defined_routes(easycla, a.api_ref)
 
     stray_names = stray_calls = preflight = 0
+    unclear = {}
     for calls, method, path in load_counts(a.counts):
         if method in ("OPTIONS", "HEAD"):
             preflight += calls
@@ -306,6 +311,9 @@ def main():
         hit = best(routes, observed_segments(path), method, observed=True)
         if hit:
             hit[0]["calls"] += calls
+            if len(hit) > 1:
+                key = (method, tuple(r["template"] for r in hit))
+                unclear[key] = unclear.get(key, 0) + calls
         else:
             stray_names += 1
             stray_calls += calls
@@ -337,7 +345,7 @@ def main():
           f"- **Counts** come from Datadog: requests per route for `service:easycla-backend env:prod`, from {a.start} to {a.end}.",
           f"- **Callers** are taken from each caller's code. Where no code calls a route, the user agent in Datadog traces showed who does. A count is the total for the route. When two callers use the same route, the count is not split and the route appears under both.",
           f"- **Used** means {low} or more calls in the window. Preflight calls (`OPTIONS`, `HEAD`) are not counted.",
-          "- **Limits**: a rare action can have no call in the window and still be needed. Stream and scheduled Lambdas are not routes and do not show here.", ""]
+          "- **Limits**: a rare action can have no call in the window and still be needed. A caller is matched to a route by its path, not by the HTTP method, so where a path has several methods, each of them names the caller. Stream and scheduled Lambdas are not routes and do not show here.", ""]
 
     L += ["## Summary", ""]
     gens = [("`/v1` and `/v2`", ("v1", "v2")), ("`/v3`", ("v3",)), ("`/v4`", ("v4",))]
@@ -361,6 +369,11 @@ def main():
     L += ["## How complete the counts are", ""]
     L += [a.coverage_note or "Not checked for this capture.", ""]
     L += [f"Traffic that matches no defined route: {fmt(stray_calls)} calls on {fmt(stray_names)} different paths. These are scanner probes and malformed links, and they are left out.", ""]
+    if unclear:
+        L += [f"{fmt(sum(unclear.values()))} calls fit more than one route, because Datadog masks the segment that tells the routes apart. They are counted for the first route named.", ""]
+        L += table([(fmt(calls), method, ", ".join(f"`{t}`" for t in templates))
+                    for (method, templates), calls in sorted(unclear.items(), key=lambda u: -u[1])],
+                   ["Calls", "Method", "Routes that fit"]) + [""]
 
     L += ["## Used routes per caller", ""]
     for name in ORDER:
