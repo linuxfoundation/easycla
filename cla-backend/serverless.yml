@@ -107,7 +107,7 @@ custom:
 
 provider:
   name: aws
-  runtime: provided.al2
+  runtime: provided.al2023
   stage: ${env:STAGE}
   region: us-east-1
   timeout: 60 # optional, in seconds, default is 6
@@ -348,7 +348,7 @@ functions:
   authorizer:
     handler: auth/bin/authorizer
     description: "EasyCLA API authorizer"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -358,7 +358,7 @@ functions:
   api-v3-lambda:
     name: ${self:service}-${sls:stage, 'dev'}-api-v3-lambda
     description: "EasyCLA Golang API handler for the /v3 endpoints"
-    runtime: provided.al2
+    runtime: provided.al2023
     handler: 'bin/backend-aws-lambda'
     events:
       - http:
@@ -377,7 +377,7 @@ functions:
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-projects-lambda
     description: "EasyCLA DynamoDB stream events handler for the projects table"
     handler: 'bin/dynamo-events-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -388,7 +388,7 @@ functions:
     handler: 'bin/dynamo-events-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-signatures-events-lambda
     description: "EasyCLA DynamoDB stream events handler for the signatures table"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -399,7 +399,7 @@ functions:
     handler: 'bin/dynamo-events-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-events-events-lambda
     description: "EasyCLA DynamoDB stream events handler for the events table"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -410,7 +410,7 @@ functions:
     handler: 'bin/dynamo-events-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-repositories-events-lambda
     description: "EasyCLA DynamoDB stream events handler for the repositories table"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -421,7 +421,7 @@ functions:
     handler: 'bin/dynamo-events-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-projects-cla-groups-events-lambda
     description: "EasyCLA DynamoDB stream events handler for the projects-cla-groups table"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -432,7 +432,7 @@ functions:
     handler: 'bin/dynamo-events-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-dynamo-github-orgs-events-lambda
     description: "EasyCLA DynamoDB stream events handler for cla-<stage>-github-orgs the table"
-    runtime: provided.al2
+    runtime: provided.al2023
     package:
       individually: true
       patterns:
@@ -442,7 +442,7 @@ functions:
   save-metrics-lambda:
     name: ${self:service}-${sls:stage, 'dev'}-save-metrics-lambda
     description: "EasyCLA Save Metrics API handler"
-    runtime: provided.al2
+    runtime: provided.al2023
     handler: 'bin/metrics-aws-lambda'
     timeout: 900 # maximum time allowed
     events:
@@ -459,7 +459,7 @@ functions:
   report-metrics-lambda:
     name: ${self:service}-${sls:stage, 'dev'}-report-metrics-lambda
     description: "EasyCLA Report Metrics API handler"
-    runtime: provided.al2
+    runtime: provided.al2023
     handler: 'bin/metrics-report-lambda'
     timeout: 900 # maximum time allowed
     events:
@@ -477,7 +477,7 @@ functions:
     name: ${self:service}-${sls:stage, 'dev'}-zip-builder-scheduler-lambda
     description: "call zipbuilder-lambda for all cla groups periodically"
     handler: 'bin/zipbuilder-scheduler-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     timeout: 900 # maximum time allowed
     events:
       - schedule:
@@ -494,7 +494,7 @@ functions:
     handler: 'bin/zipbuilder-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-zip-builder-lambda
     description: "build zip of signed signature pdf for cla group"
-    runtime: provided.al2
+    runtime: provided.al2023
     timeout: 900 # maximum time allowed
     memorySize: 1024
     package:
@@ -507,7 +507,7 @@ functions:
     handler: 'bin/gitlab-repository-check-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-gitlab-repository-check-lambda
     description: "routine to periodically check the GitLab repository list for auto-enabled GitLab Groups"
-    runtime: provided.al2
+    runtime: provided.al2023
     timeout: 900 # maximum time allowed
     memorySize: 1024
     events:
@@ -525,7 +525,7 @@ functions:
   easycla-user-event-handler-lambda:
     handler: 'bin/user-subscribe-lambda'
     name: ${self:service}-${sls:stage, 'dev'}-user-event-handler-lambda
-    runtime: provided.al2
+    runtime: provided.al2023
     description: Update easycla user data to user object in dynamodb
     package:
       individually: true
@@ -539,7 +539,7 @@ functions:
 
   apiv1:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for the /v1 endpoints"
     events:
       - http:
@@ -557,7 +557,7 @@ functions:
 
   apiv2:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for the /v2 endpoints"
     events:
       - http:
@@ -575,7 +575,7 @@ functions:
 
   salesforceprojects:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for fetching all SalesForce projects"
     events:
       - http:
@@ -593,7 +593,7 @@ functions:
 
   salesforceprojectbyID:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for fetching SalesForce projects by ID"
     events:
       - http:
@@ -612,7 +612,7 @@ functions:
   # GitHub callback handler
   githubinstall:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for GitHub bot installations"
     events:
       - http:
@@ -630,7 +630,7 @@ functions:
   # GitHub callback handler
   githubactivity:
     handler: 'bin/legacy-api-lambda'
-    runtime: provided.al2
+    runtime: provided.al2023
     description: "EasyCLA legacy Go API handler for GitHub activity"
     events:
       - http:
