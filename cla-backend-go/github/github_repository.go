@@ -1564,16 +1564,16 @@ func GetPullRequestCommitAuthorsAtHead(
 	if err != nil {
 		return nil, false, "", err
 	}
-	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
-	if err != nil {
-		return nil, false, "", err
+	prCommitCount, prHeadSHA := 0, ""
+	if pr, _, prErr := client.PullRequests.Get(ctx, owner, repo, pullRequestID); prErr == nil && pr != nil {
+		prCommitCount, prHeadSHA = pr.GetCommits(), pr.GetHead().GetSHA()
 	}
 
 	summaries, anyMissing, headSHA, err := getPullRequestCommitAuthorsCompareAtHead(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 	if err == nil {
 		return summaries, anyMissing, headSHA, nil
 	}
-	if commits := pr.GetCommits(); commits == 0 || commits > 250 {
+	if prCommitCount == 0 || prCommitCount > 250 {
 		log.WithFields(f).WithError(err).Warn("compare-based commit enumeration failed; refusing unsafe REST fallback")
 		return nil, false, "", err
 	}
@@ -1583,11 +1583,10 @@ func GetPullRequestCommitAuthorsAtHead(
 	if err != nil {
 		return nil, false, "", err
 	}
-	headSHA = pr.GetHead().GetSHA()
-	if headSHA == "" || lastCommitSHA(summaries) != headSHA {
-		return nil, false, "", fmt.Errorf("%w: %s/%s PR #%d head %s", ErrPullRequestHeadMoved, owner, repo, pullRequestID, headSHA)
+	if prHeadSHA == "" || lastCommitSHA(summaries) != prHeadSHA {
+		return nil, false, "", fmt.Errorf("%w: %s/%s PR #%d head %s", ErrPullRequestHeadMoved, owner, repo, pullRequestID, prHeadSHA)
 	}
-	return summaries, anyMissing, headSHA, nil
+	return summaries, anyMissing, prHeadSHA, nil
 }
 
 func lastCommitSHA(summaries []*UserCommitSummary) string {

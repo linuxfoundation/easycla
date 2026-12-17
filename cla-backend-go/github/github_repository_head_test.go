@@ -71,6 +71,10 @@ func (s *headTestServer) handler(t *testing.T) http.HandlerFunc {
 				body = s.pullBodies[s.pullReads]
 			}
 			s.pullReads++
+			if body == "" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			_, _ = fmt.Fprint(w, body)
 		case strings.HasPrefix(r.URL.Path, "/repos/o/r/compare/"):
 			if s.compareCode != 0 {
@@ -141,6 +145,22 @@ func TestGetPullRequestCommitAuthorsAtHeadFollowsAHeadThatAdvancesBeforeTheCompa
 	assert.Equal(t, "b1", sha)
 	assert.Equal(t, []string{"a1", "a2", "b1"}, summarySHAs(summaries))
 	assert.False(t, state.requested("/repos/o/r/compare/base...a2"))
+}
+
+func TestGetPullRequestCommitAuthorsAtHeadSurvivesAFailedFirstRead(t *testing.T) {
+	state := &headTestServer{
+		pullBodies: []string{"", testPullJSON("a2", 2)},
+		compares:   map[string]string{"base...a2": `{"commits":` + testCommitsJSON("a1", "a2") + `}`},
+	}
+	srv := httptest.NewServer(state.handler(t))
+	defer srv.Close()
+	useTestGithubAppClient(t, srv)
+
+	summaries, _, sha, err := GetPullRequestCommitAuthorsAtHead(context.Background(), nil, 1, 7, "o", "r", false)
+
+	assert.NoError(t, err)
+	assert.Equal(t, "a2", sha)
+	assert.Equal(t, []string{"a1", "a2"}, summarySHAs(summaries))
 }
 
 func TestGetPullRequestCommitAuthorsAtHeadStopsWithoutAHead(t *testing.T) {
