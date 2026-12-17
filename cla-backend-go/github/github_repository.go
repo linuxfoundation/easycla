@@ -1532,6 +1532,63 @@ func GetPullRequestCommitAuthors(
 	return GetPullRequestCommitAuthorsREST(ctx, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 }
 
+var newGithubAppClient = NewGithubAppClient
+
+var ErrPullRequestHeadMoved = errors.New("pull request head moved during the evaluation")
+
+func GetPullRequestCommitAuthorsAtHead(
+	ctx context.Context,
+	usersService users.Service,
+	installationID int64,
+	pullRequestID int,
+	owner, repo string,
+	withCoAuthors bool,
+) ([]*UserCommitSummary, bool, string, error) {
+	client, err := newGithubAppClient(installationID)
+	if err != nil {
+		return nil, false, "", err
+	}
+	headSHA, err := pullRequestHeadSHA(ctx, client, owner, repo, pullRequestID)
+	if err != nil {
+		return nil, false, "", err
+	}
+	summaries, anyMissing, err := GetPullRequestCommitAuthors(ctx, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	if err != nil {
+		return nil, false, "", err
+	}
+	if !evaluatedCommitsCoverHead(summaries, headSHA) {
+		return nil, false, "", fmt.Errorf("%w: %s/%s PR #%d head %s", ErrPullRequestHeadMoved, owner, repo, pullRequestID, headSHA)
+	}
+	return summaries, anyMissing, headSHA, nil
+}
+
+func pullRequestHeadSHA(ctx context.Context, client *github.Client, owner, repo string, pullRequestID int) (string, error) {
+	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
+	if err != nil {
+		return "", err
+	}
+	headSHA := pr.GetHead().GetSHA()
+	if headSHA == "" {
+		return "", fmt.Errorf("missing head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
+	}
+	return headSHA, nil
+}
+
+// A head inside the evaluated set has every commit of its own evaluated.
+func evaluatedCommitsCoverHead(summaries []*UserCommitSummary, headSHA string) bool {
+	seen := false
+	for _, summary := range summaries {
+		if summary == nil || summary.SHA == "" {
+			continue
+		}
+		if summary.SHA == headSHA {
+			return true
+		}
+		seen = true
+	}
+	return !seen
+}
+
 func GetPullRequestCommitAuthorsCompare(
 	ctx context.Context,
 	usersService users.Service,
@@ -1817,14 +1874,22 @@ func GetPRCommitSHA(ctx context.Context, gh *github.Client, owner, repo string, 
 }
 
 func UpdatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL string) error {
-	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false)
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false, "")
 }
 
 func UpdatePullRequestLegacyCompat(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string) error {
-	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true)
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true, "")
 }
 
-func updatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string, legacyCheckRun bool) error {
+func UpdatePullRequestAtHead(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, headSHA string) error {
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false, headSHA)
+}
+
+func UpdatePullRequestLegacyCompatAtHead(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, headSHA string) error {
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true, headSHA)
+}
+
+func updatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string, legacyCheckRun bool, headSHA string) error {
 	f := logrus.Fields{
 		"functionName":   "github.github_repository.UpdatePullRequest",
 		"installationID": installationID,
@@ -1833,7 +1898,7 @@ func updatePullRequest(ctx context.Context, installationID int64, pullRequestID 
 		"pullRequestID":  pullRequestID,
 	}
 
-	client, err := NewGithubAppClient(installationID)
+	client, err := newGithubAppClient(installationID)
 	if err != nil || client == nil {
 		log.WithFields(f).WithError(err).Warn("unable to create Github client")
 		return err
@@ -1854,12 +1919,14 @@ func updatePullRequest(ctx context.Context, installationID int64, pullRequestID 
 		return succeedErr
 	}
 
-	var commitSHA string
+	commitSHA := headSHA
 	if legacyCheckRun {
-		commitSHA, err = GetPRCommitSHA(ctx, client, owner, repo, pullRequestID)
-		log.WithFields(f).Debugf("Got commit SHA for %s/%s PR %d: %s", owner, repo, pullRequestID, commitSHA)
-		if err != nil {
-			return err
+		if commitSHA == "" {
+			commitSHA, err = GetPRCommitSHA(ctx, client, owner, repo, pullRequestID)
+			log.WithFields(f).Debugf("Got commit SHA for %s/%s PR %d: %s", owner, repo, pullRequestID, commitSHA)
+			if err != nil {
+				return err
+			}
 		}
 		if len(missing) > 0 {
 			checkRunErr := createLegacyActionRequiredCheckRun(ctx, client, owner, repo, commitSHA, installationID, repoID, pullRequestID, missing, CLABaseAPIURL, projectVersion)
