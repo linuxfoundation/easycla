@@ -196,6 +196,14 @@ The point of no return is the first real change recorded in Postgres: a signatur
 | 6 | Approval to build | Decide when phase 0 is done | Engineering leadership |
 | 7 | CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)): built in M4 or in M5 | If the M5 build is approved, build the role once, on the new model, as part of M5, and do not build it on ACS for M4. If M5 is not approved, build it in M4 on ACS. It would be the one new feature in M5 | Product owner, EasyCLA tech lead |
 
+Three conditions go with row 7:
+
+- **It is the product owner's decision.** The role was asked for in M4, and M5 delivers it months later.
+- **It needs a date.** It is decided together with the approval to build (row 6), so the role is not left between two milestones.
+- **The role ships after the switch, not in it.** The model has the `maintainer` relation from the start, but the role's screens are released as the first feature after the switch. The switch then still compares like with like.
+
+The design of the role is the same on both paths, so it starts now, with the authorization model.
+
 ## Risks
 
 | Risk | Handling |
