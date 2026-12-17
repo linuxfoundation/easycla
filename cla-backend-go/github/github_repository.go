@@ -232,24 +232,34 @@ func ListPullRequestCommitsCompare(
 	owner, repo string,
 	pullRequestID int,
 ) ([]*github.RepositoryCommit, error) {
+	commits, _, err := listPullRequestCommitsCompareAtHead(ctx, client, owner, repo, pullRequestID)
+	return commits, err
+}
+
+func listPullRequestCommitsCompareAtHead(
+	ctx context.Context,
+	client *github.Client,
+	owner, repo string,
+	pullRequestID int,
+) ([]*github.RepositoryCommit, string, error) {
 	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	baseSHA := pr.GetBase().GetSHA()
 	headSHA := pr.GetHead().GetSHA()
 	if baseSHA == "" || headSHA == "" {
-		return nil, fmt.Errorf("missing base/head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
+		return nil, "", fmt.Errorf("missing base/head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
 	}
 	perPage := 100
 	firstPageCommits, firstResp, err := fetchComparePage(ctx, client, owner, repo, baseSHA, headSHA, 1, perPage, pullRequestID)
 
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if firstResp == nil || firstResp.NextPage == 0 {
-		return firstPageCommits, nil
+		return firstPageCommits, headSHA, nil
 	}
 
 	limit := ListCommitsParallelLimit
@@ -264,7 +274,7 @@ func ListPullRequestCommitsCompare(
 		for nextPage != 0 {
 			pageCommits, pageResp, err := fetchComparePage(ctx, client, owner, repo, baseSHA, headSHA, nextPage, perPage, pullRequestID)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			allCommits = append(allCommits, pageCommits...)
 			if pageResp == nil || pageResp.NextPage == 0 {
@@ -272,7 +282,7 @@ func ListPullRequestCommitsCompare(
 			}
 			nextPage = pageResp.NextPage
 		}
-		return allCommits, nil
+		return allCommits, headSHA, nil
 	}
 
 	lastPage := firstResp.LastPage
@@ -305,7 +315,7 @@ func ListPullRequestCommitsCompare(
 	wg.Wait()
 	select {
 	case err := <-errCh:
-		return nil, err
+		return nil, "", err
 	default:
 	}
 
@@ -313,7 +323,7 @@ func ListPullRequestCommitsCompare(
 	for page := 1; page <= lastPage; page++ {
 		allCommits = append(allCommits, pageResults[page]...)
 	}
-	return allCommits, nil
+	return allCommits, headSHA, nil
 }
 
 func (e *GraphQLError) Error() string {
@@ -1544,49 +1554,49 @@ func GetPullRequestCommitAuthorsAtHead(
 	owner, repo string,
 	withCoAuthors bool,
 ) ([]*UserCommitSummary, bool, string, error) {
+	f := logrus.Fields{
+		"functionName":  "github.github_repository.GetPullRequestCommitAuthorsAtHead",
+		"pullRequestID": pullRequestID,
+		"owner":         owner,
+		"repo":          repo,
+	}
 	client, err := newGithubAppClient(installationID)
 	if err != nil {
 		return nil, false, "", err
 	}
-	headSHA, err := pullRequestHeadSHA(ctx, client, owner, repo, pullRequestID)
+	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
 	if err != nil {
 		return nil, false, "", err
 	}
-	summaries, anyMissing, err := GetPullRequestCommitAuthors(ctx, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+
+	summaries, anyMissing, headSHA, err := getPullRequestCommitAuthorsCompareAtHead(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	if err == nil {
+		return summaries, anyMissing, headSHA, nil
+	}
+	if commits := pr.GetCommits(); commits == 0 || commits > 250 {
+		log.WithFields(f).WithError(err).Warn("compare-based commit enumeration failed; refusing unsafe REST fallback")
+		return nil, false, "", err
+	}
+	log.WithFields(f).WithError(err).Warn("compare-based commit enumeration failed, falling back to REST PR commits")
+
+	summaries, anyMissing, err = getPullRequestCommitAuthorsREST(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 	if err != nil {
 		return nil, false, "", err
 	}
-	if !evaluatedCommitsCoverHead(summaries, headSHA) {
+	headSHA = pr.GetHead().GetSHA()
+	if headSHA == "" || lastCommitSHA(summaries) != headSHA {
 		return nil, false, "", fmt.Errorf("%w: %s/%s PR #%d head %s", ErrPullRequestHeadMoved, owner, repo, pullRequestID, headSHA)
 	}
 	return summaries, anyMissing, headSHA, nil
 }
 
-func pullRequestHeadSHA(ctx context.Context, client *github.Client, owner, repo string, pullRequestID int) (string, error) {
-	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
-	if err != nil {
-		return "", err
-	}
-	headSHA := pr.GetHead().GetSHA()
-	if headSHA == "" {
-		return "", fmt.Errorf("missing head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
-	}
-	return headSHA, nil
-}
-
-// A head inside the evaluated set has every commit of its own evaluated.
-func evaluatedCommitsCoverHead(summaries []*UserCommitSummary, headSHA string) bool {
-	seen := false
-	for _, summary := range summaries {
-		if summary == nil || summary.SHA == "" {
-			continue
+func lastCommitSHA(summaries []*UserCommitSummary) string {
+	for i := len(summaries) - 1; i >= 0; i-- {
+		if summaries[i] != nil && summaries[i].SHA != "" {
+			return summaries[i].SHA
 		}
-		if summary.SHA == headSHA {
-			return true
-		}
-		seen = true
 	}
-	return !seen
+	return ""
 }
 
 func GetPullRequestCommitAuthorsCompare(
@@ -1597,6 +1607,30 @@ func GetPullRequestCommitAuthorsCompare(
 	owner, repo string,
 	withCoAuthors bool,
 ) ([]*UserCommitSummary, bool, error) {
+	client, err := NewGithubAppClient(installationID)
+	if err != nil {
+		log.WithFields(logrus.Fields{
+			"functionName":  "github.github_repository.GetPullRequestCommitAuthorsCompare",
+			"pullRequestID": pullRequestID,
+			"owner":         owner,
+			"repo":          repo,
+			"withCoAuthors": withCoAuthors,
+		}).WithError(err).Warn("unable to create Github client")
+		return nil, false, err
+	}
+	summaries, anyMissing, _, err := getPullRequestCommitAuthorsCompareAtHead(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	return summaries, anyMissing, err
+}
+
+func getPullRequestCommitAuthorsCompareAtHead(
+	ctx context.Context,
+	client *github.Client,
+	usersService users.Service,
+	installationID int64,
+	pullRequestID int,
+	owner, repo string,
+	withCoAuthors bool,
+) ([]*UserCommitSummary, bool, string, error) {
 	const fn = "github.github_repository.GetPullRequestCommitAuthorsCompare"
 	f := logrus.Fields{
 		"functionName":  fn,
@@ -1606,16 +1640,10 @@ func GetPullRequestCommitAuthorsCompare(
 		"withCoAuthors": withCoAuthors,
 	}
 
-	client, err := NewGithubAppClient(installationID)
-	if err != nil {
-		log.WithFields(f).WithError(err).Warn("unable to create Github client")
-		return nil, false, err
-	}
-
-	commits, err := ListPullRequestCommitsCompare(ctx, client, owner, repo, pullRequestID)
+	commits, headSHA, err := listPullRequestCommitsCompareAtHead(ctx, client, owner, repo, pullRequestID)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("compare request failed")
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	userCommitSummary := make([]*UserCommitSummary, 0, len(commits))
@@ -1681,11 +1709,24 @@ func GetPullRequestCommitAuthorsCompare(
 	}
 
 	wg.Wait()
-	return userCommitSummary, anyMissing.Load(), nil
+	return userCommitSummary, anyMissing.Load(), headSHA, nil
+}
+
+func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
+	client, err := NewGithubAppClient(installationID)
+	if err != nil {
+		log.WithFields(logrus.Fields{
+			"functionName":  "github.github_repository.GetPullRequestCommitAuthorsREST",
+			"pullRequestID": pullRequestID,
+			"withCoAuthors": withCoAuthors,
+		}).WithError(err).Warn("unable to create Github client")
+		return nil, false, err
+	}
+	return getPullRequestCommitAuthorsREST(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 }
 
 //nolint:gocyclo // complexity is acceptable for now
-func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
+func getPullRequestCommitAuthorsREST(ctx context.Context, client *github.Client, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
 	fn := "github.github_repository.GetPullRequestCommitAuthorsREST"
 	f := logrus.Fields{
 		"functionName":  fn,
@@ -1694,12 +1735,6 @@ func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Ser
 	}
 	var userCommitSummary []*UserCommitSummary
 	var mu sync.Mutex
-
-	client, err := NewGithubAppClient(installationID)
-	if err != nil {
-		log.WithFields(f).WithError(err).Warn("unable to create Github client")
-		return nil, false, err
-	}
 
 	anyMissing := false
 	opts := &github.ListOptions{PerPage: 100}
