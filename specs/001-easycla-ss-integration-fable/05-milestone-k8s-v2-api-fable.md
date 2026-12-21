@@ -20,7 +20,7 @@ The target is **the same behaviour**. Contributors, companies and project teams 
 
 ## How it is built and switched
 
-Both rewrites went this way, and it fits EasyCLA.
+Both rewrites went this way, and it fits EasyCLA. One difference between them: Crowdfunding went behind Heimdall and OpenFGA in a second step after its switch, while Mentorship did both at once, as this plan does.
 
 1. **Build the new system complete in dev.** A new Go service, structured like the two rewrites. The contributor screens move into Self Serve (see Contributor flow). The PR check, the signing flow and the approval rules are copied from `cla-backend-go` with their tests, not written again. The service offers only the routes today's callers use, not the 315 routes of the three API generations.
 2. **Copy the data one way.** An import from DynamoDB to Postgres that is safe to run again. Nothing is synced back and nothing is written twice.
@@ -125,7 +125,7 @@ Designed in phase 0, after this plan and the architecture are agreed. Starting p
 | CLA Manager of a company for a CLA Group (ACS role) | `manager` on a new `ccla` object, linked to its company (`b2b_org`) and its CLA Group. This is the architect's direction from 2026-10-29 |
 | Project roles in ACS: program roles, LF staff roles, `admin`, `viewer` | Relations on a new `cla_group` object, derived from the project's existing `writer_guard` and `auditor_guard`, which are the Self Serve Manage and View roles |
 | CLA Maintainer (a new role, [lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812); see decision 7) | `maintainer` on `cla_group` |
-| Contributor | No relation. Routes that act only for the signed-in user; the identity comes from the token, never from the request |
+| Contributor | Routes that act only for the signed-in user; the identity comes from the token, never from the request. Whether each signature also carries a relation for its signer is part of the design (see My CLAs below) |
 | Gerrit login check | `member` of a team |
 
 The design also covers four ACS roles that the code uses today and that have no row above: `cla-manager-designee`, `cla-signatory`, `company-admin` and `contact`. And it settles one difference in scope: an ACS grant is per company and project, while a `ccla` is per CLA Group.
@@ -133,7 +133,7 @@ The design also covers four ACS roles that the code uses today and that have no 
 Three platform rules shape the architecture already ([service chart patterns](https://github.com/linuxfoundation/lfx-v2-helm/blob/main/docs/service-chart-patterns.md), [entity design](https://github.com/linuxfoundation/lfx-v2-helm/blob/main/docs/entity-design.md), and the architect's review of the Mentorship authorization guide in [lfx-mentorship#157](https://github.com/linuxfoundation/lfx-mentorship/pull/157)):
 
 - **The gateway decides.** The service makes no permission decisions, so every guarded route names its object, normally in the URL.
-- **Lists and search come from the platform query service**, which filters by permission. The CLA service publishes its records to the search index and itself offers single-object reads and writes. Which EasyCLA lists move there is part of the design, because signature lists hold personal data. My CLAs is the proposed exception: it stays a route on the service, which reads the signed-in user's identities from the auth service, because a signer has no relation and may have no LF username. This is to be confirmed with the architect.
+- **Lists and search come from the platform query service**, which filters by permission. The CLA service publishes its records to the search index and itself offers single-object reads and writes. Which EasyCLA lists move there is part of the design, because signature lists hold personal data. My CLAs follows the same rule and is not an exception. Every signer has an LF username: today's Console sends each contributor through the LF login, and Self Serve requires it. So a new signature can carry a relation for its signer. Today's records mostly do not store that username: of the 11,502 ICLAs signed in 2026 (counted 2026-12-21), 649 are on a user record that has one, and My CLAs finds the rest by GitHub account and e-mail. How the imported records are tied to an LF username is part of the design.
 - **Signed PDFs are downloaded through the service**, not through storage links.
 
 Moving project rights from ACS roles to Self Serve roles changes who has access. Both lists are compared per project and per company before the switch, and the product owner signs off the differences. The comparison also shows the CLA Managers who cannot be imported, and the cases where the CLA Manager list and the ACS roles disagree. A one-off import writes the OpenFGA permissions from today's CLA Manager lists and roles, and a reconcile job keeps them correct, as in Crowdfunding.
@@ -164,7 +164,7 @@ Not in M5:
 
 | # | Phase | What happens | Done when |
 |---|---|---|---|
-| 0 | Plan | First this plan and the architecture are reviewed with the architect and the team. Then the authorization model is designed. Alongside: the new repo, the route list (see "Which routes are rebuilt"), and the checks below | Architecture and model are reviewed, the route list is agreed |
+| 0 | Plan | First this plan is reviewed with the team. The architecture then goes to the architecture review: it is written as `docs/architecture.md` in the new repo, to the [review baseline](https://github.com/linuxfoundation/lfx-arch-review-agent/blob/main/decisions/architecture-artifact.md), and labelled `architecture-review`. The baseline asks for the expected relations in that document, so a first draft of the authorization model is written with it and the full model follows. Alongside: the new repo, the route list (see "Which routes are rebuilt"), and the checks below | Architecture and model are reviewed, the route list is agreed |
 | 1 | Build | The service in dev. The contributor flow goes first, because it does not wait for the model. In Self Serve, the contributor signing pages are built on today's API and released behind a flag. The E2E suite is tied to today's `/v3` and `/v4` routes, so it is ported to the new routes as part of the build | The ported E2E suite passes against the new system in dev |
 | 2 | Dev switch | The full switch in dev, as the first rehearsal | Dev runs only on the new system |
 | 3 | Production run | Step 3 above: deployed to production, test import, end-to-end tests through the test App, answers compared. The import is repeated and timed | An agreed number of days with no unexplained difference |
