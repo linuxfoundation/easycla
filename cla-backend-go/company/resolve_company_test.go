@@ -513,13 +513,13 @@ func TestSearchOrganizationByNameAddsNewCompanyNotListed(t *testing.T) {
 			name                     string
 			rowID, signingEntities   string
 			includeSigningEntityName bool
-			cclaLookups              int
+			listedLookups            int
 			wantSigningEntityNames   []string
 		}{
-			{name: "another letter case of the 18-character id", rowID: lowered, cclaLookups: 1},
-			{name: "the 15-character id", rowID: short, cclaLookups: 1},
-			{name: "listed with its signing entities", rowID: canonical, signingEntities: `"Acme New Corp"`, includeSigningEntityName: true, cclaLookups: 1, wantSigningEntityNames: []string{"Acme New Corp"}},
-			{name: "listed without signing entities yet keeps the listed record", rowID: lowered, includeSigningEntityName: true, cclaLookups: 2, wantSigningEntityNames: []string{"Acme New Inc"}},
+			{name: "another letter case of the 18-character id", rowID: lowered, listedLookups: 1},
+			{name: "the 15-character id", rowID: short, listedLookups: 1},
+			{name: "listed with its signing entities", rowID: canonical, signingEntities: `"Acme New Corp"`, includeSigningEntityName: true, listedLookups: 1, wantSigningEntityNames: []string{"Acme New Corp"}},
+			{name: "listed without signing entities yet keeps the listed record, which is not looked up", rowID: lowered, includeSigningEntityName: true, wantSigningEntityNames: []string{"Acme New Inc"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				transport.searchBody = listed(tc.signingEntities)
@@ -527,10 +527,10 @@ func TestSearchOrganizationByNameAddsNewCompanyNotListed(t *testing.T) {
 				defer ctrl.Finish()
 				repo := mock_company.NewMockIRepository(ctrl)
 				found := row(tc.rowID, 5*time.Minute)
-				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), canonical).Return(found, nil)
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), canonical).Return(found, nil).Times(tc.listedLookups)
 				repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(found, nil)
-				repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil).Times(tc.cclaLookups)
-				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), tc.rowID, true).Return([]*models.Company{found}, nil)
+				repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil).Times(1)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), tc.rowID, true).Return([]*models.Company{found}, nil).Times(tc.listedLookups)
 
 				result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme New", "", tc.includeSigningEntityName, "")
 

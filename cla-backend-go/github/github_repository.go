@@ -2030,7 +2030,7 @@ func createLegacyActionRequiredCheckRun(ctx context.Context, client *github.Clie
 	req.Header.Set("Accept", "application/vnd.github.antiope-preview+json")
 	resp, err := client.Do(req, nil)
 	if err != nil && resp != nil && resp.Response != nil {
-		log.WithFields(logrus.Fields{
+		entry := log.WithFields(logrus.Fields{
 			"functionName":            "github.github_repository.createLegacyActionRequiredCheckRun",
 			"owner":                   owner,
 			"repo":                    repo,
@@ -2040,7 +2040,13 @@ func createLegacyActionRequiredCheckRun(ctx context.Context, client *github.Clie
 			"x-accepted-github-perms": resp.Response.Header.Get("X-Accepted-GitHub-Permissions"),
 			"x-oauth-scopes":          resp.Response.Header.Get("X-OAuth-Scopes"),
 			"x-github-request-id":     resp.Response.Header.Get("X-GitHub-Request-Id"),
-		}).Warnf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		})
+		// the GitHub App holds no Checks permission: that 403 is its expected answer
+		if resp.Response.StatusCode == http.StatusForbidden && strings.Contains(resp.Response.Header.Get("X-Accepted-GitHub-Permissions"), "checks=write") {
+			entry.Debugf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		} else {
+			entry.Warnf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		}
 	}
 	return err
 }

@@ -492,6 +492,10 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 					filter = "name eq '" + strings.TrimSpace(params.CompanyName) + "'"
 				}
 				orgModels, more, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", filter, companyByNamePage)
+				if errors.Is(orgLookupErr, organization_service.ErrCatalogueUnavailable) {
+					msg := fmt.Sprintf("unable to look up organization '%s'", params.CompanyName)
+					return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, orgLookupErr))
+				}
 				ambiguous := organization_service.CatalogueSearchEnabled() && (len(orgModels) > 1 || more)
 				if orgLookupErr != nil || len(orgModels) == 0 || ambiguous {
 					msg := fmt.Sprintf("unable to locate organization '%s' in the organization service", params.CompanyName)
@@ -514,6 +518,18 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 					}
 					log.WithFields(f).WithError(orgLookupErr).Warn(msg)
 					return company.NewGetCompanyByNameNotFound().WithXRequestID(reqID).WithPayload(utils.ErrorResponseNotFound(reqID, msg))
+				}
+
+				if organization_service.CatalogueSearchEnabled() && orgModels[0].Name != params.CompanyName {
+					existing, existingErr := service.GetCompanyByName(ctx, orgModels[0].Name)
+					if existingErr != nil {
+						msg := fmt.Sprintf("unable to look up company '%s'", orgModels[0].Name)
+						log.WithFields(f).WithError(existingErr).Warn(msg)
+						return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, msg))
+					}
+					if existing != nil {
+						return company.NewGetCompanyByNameOK().WithXRequestID(reqID).WithPayload(existing)
+					}
 				}
 
 				log.WithFields(f).Debugf("found company: '%s' in the organization service - creating local record...", params.CompanyName)
@@ -812,6 +828,9 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 			if _, ok := err.(*organizations.LookupNotFound); ok {
 				return company.NewSearchCompanyLookupNotFound().WithXRequestID(reqID).WithPayload(
 					utils.ErrorResponseNotFoundWithError(reqID, msg, err))
+			}
+			if errors.Is(err, organization_service.ErrCatalogueUnavailable) {
+				return company.NewSearchCompanyLookupInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse(reqID, err))
 			}
 			return company.NewSearchCompanyLookupBadRequest().WithXRequestID(reqID).WithPayload(errorResponse(reqID, err))
 		}

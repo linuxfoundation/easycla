@@ -12,10 +12,12 @@ import (
 	"strings"
 
 	"github.com/linuxfoundation/easycla/cla-backend-go/config"
+	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	"github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/client/organizations"
 	"github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
+	"github.com/sirupsen/logrus"
 )
 
 // CatalogueSearcher searches the Salesforce B2B catalogue (*member_service.Client satisfies it).
@@ -27,6 +29,9 @@ type CatalogueSearcher interface {
 
 // ErrSearchFilter reports a $filter the catalogue search does not know: it takes "name eq <name>" and "website eq <website>".
 var ErrSearchFilter = errors.New("unsupported organization search filter")
+
+// ErrCatalogueUnavailable reports a catalogue search that got no answer; the cause is logged, never returned.
+var ErrCatalogueUnavailable = errors.New("the organization catalogue is not available")
 
 // lookupPage is how many catalogue matches a lookup reads to tell one match from several
 const lookupPage = 1000
@@ -65,7 +70,7 @@ func (osc *Client) SearchOrganizations(ctx context.Context, orgName, websiteName
 		}
 		switch field = strings.ToLower(strings.TrimSpace(field)); {
 		case ok && value != "" && field == "name":
-			orgName, exactName = value, value
+			orgName, exactName, websiteName = value, value, ""
 		case ok && value != "" && field == "website":
 			websiteName = value
 		default:
@@ -84,7 +89,7 @@ func (osc *Client) SearchOrganizations(ctx context.Context, orgName, websiteName
 		found, more, err = organizationSearcher().SearchB2BOrgs(ctx, orgName, int(limit))
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, catalogueUnavailable(ctx, "SearchOrganizations", err)
 	}
 	orgs := make([]*models.Organization, 0, len(found))
 	for _, org := range found {
@@ -120,7 +125,7 @@ func (osc *Client) LookupOrganization(ctx context.Context, orgName, websiteName 
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, catalogueUnavailable(ctx, "LookupOrganization", err)
 	}
 	if more || len(found) != 1 || found[0] == nil {
 		return nil, organizations.NewLookupNotFound()
@@ -134,6 +139,14 @@ func (osc *Client) LookupOrganization(ctx context.Context, orgName, websiteName 
 		Sector:    org.Sector,
 		Employees: org.Employees,
 	}}, nil
+}
+
+func catalogueUnavailable(ctx context.Context, functionName string, err error) error {
+	log.WithFields(logrus.Fields{
+		"functionName":   "v2.organization-service." + functionName,
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+	}).WithError(err).Warn("the organization catalogue search failed")
+	return ErrCatalogueUnavailable
 }
 
 // CatalogueAccount reads one Account from the Salesforce B2B catalogue for the organization search, whatever the
