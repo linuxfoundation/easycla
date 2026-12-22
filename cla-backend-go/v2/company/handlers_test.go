@@ -337,6 +337,7 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		recorder, service, _ := byName(t, "acme corp", false)
 
 		assert.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "dynamodb unavailable")
 		assert.Nil(t, service.created)
 	})
 

@@ -2041,8 +2041,8 @@ func createLegacyActionRequiredCheckRun(ctx context.Context, client *github.Clie
 			"x-oauth-scopes":          resp.Response.Header.Get("X-OAuth-Scopes"),
 			"x-github-request-id":     resp.Response.Header.Get("X-GitHub-Request-Id"),
 		})
-		// the GitHub App holds no Checks permission: 403 is its expected answer
-		if resp.Response.StatusCode == http.StatusForbidden {
+		// the GitHub App holds no Checks permission: that 403 is its expected answer
+		if resp.Response.StatusCode == http.StatusForbidden && strings.Contains(resp.Response.Header.Get("X-Accepted-GitHub-Permissions"), "checks=write") {
 			entry.Debugf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
 		} else {
 			entry.Warnf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")

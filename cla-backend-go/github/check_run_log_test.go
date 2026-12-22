@@ -19,10 +19,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// the GitHub App holds no Checks permission: its 403 is logged at debug, any other refusal stays a warning
+// the GitHub App holds no Checks permission: the 403 that asks for it is logged at debug, any other refusal stays a warning
 func TestCreateLegacyActionRequiredCheckRunLogLevel(t *testing.T) {
-	for status, want := range map[int]logrus.Level{http.StatusForbidden: logrus.DebugLevel, http.StatusUnprocessableEntity: logrus.WarnLevel} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		accepted string
+		want     logrus.Level
+	}{
+		{name: "403 that asks for the Checks permission", status: http.StatusForbidden, accepted: "checks=write", want: logrus.DebugLevel},
+		{name: "another 403", status: http.StatusForbidden, want: logrus.WarnLevel},
+		{name: "another status", status: http.StatusUnprocessableEntity, accepted: "checks=write", want: logrus.WarnLevel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			logger := log.GetLogger()
 			oldLevel := logger.GetLevel()
 			oldHooks := logger.ReplaceHooks(make(logrus.LevelHooks))
@@ -33,8 +42,10 @@ func TestCreateLegacyActionRequiredCheckRunLogLevel(t *testing.T) {
 			})
 			hook := logtest.NewLocal(logger)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Accepted-GitHub-Permissions", "checks=write")
-				w.WriteHeader(status)
+				if tc.accepted != "" {
+					w.Header().Set("X-Accepted-GitHub-Permissions", tc.accepted)
+				}
+				w.WriteHeader(tc.status)
 				_, err := io.WriteString(w, `{"message":"refused"}`)
 				assert.NoError(t, err)
 			}))
@@ -49,10 +60,10 @@ func TestCreateLegacyActionRequiredCheckRunLogLevel(t *testing.T) {
 			for _, entry := range hook.AllEntries() {
 				if entry.Data["functionName"] == "github.github_repository.createLegacyActionRequiredCheckRun" {
 					levels = append(levels, entry.Level)
-					assert.Equal(t, "checks=write", entry.Data["x-accepted-github-perms"])
+					assert.Equal(t, tc.accepted, entry.Data["x-accepted-github-perms"])
 				}
 			}
-			assert.Equal(t, []logrus.Level{want}, levels)
+			assert.Equal(t, []logrus.Level{tc.want}, levels)
 		})
 	}
 }
