@@ -252,7 +252,7 @@ func (s *service) grantCreatorIfOrgKnown(ctx context.Context, f logrus.Fields, s
 	orgClient := orgService.GetClient()
 	direct := acsService.DirectCLARolesEnabled()
 	if !direct {
-		if _, orgErr := orgClient.GetOrganization(ctx, sfid); orgErr != nil {
+		if _, orgErr := orgClient.ReadOrganization(ctx, sfid); orgErr != nil {
 			if isOrgNotFound(orgErr) {
 				log.WithFields(f).Warnf("the Organization Service does not know account %s yet - creating the company without the company-admin grant for user %s", sfid, userID)
 			} else {

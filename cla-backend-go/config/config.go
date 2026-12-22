@@ -129,6 +129,9 @@ type MemberService struct {
 	// CreateCompanyEnabled (cla-member-service-create-company-enabled-{stage} = true) creates v4 companies through
 	// member-service find-or-create (lfx-self-serve#4992); off, missing or unreadable keeps the Organization Service path
 	CreateCompanyEnabled bool `json:"create_company_enabled"`
+	// ReadOrgEnabled (cla-member-service-read-org-enabled-{stage} = true) reads organizations from member-service
+	// (lfx-self-serve#6693); off, missing or unreadable keeps the Organization Service path
+	ReadOrgEnabled bool `json:"read_org_enabled"`
 	// CatalogueSearchEnabled (cla-catalogue-search-enabled-{stage} = true) searches organizations in the Salesforce B2B
 	// catalogue (lfx-self-serve#3795); off, missing or unreadable keeps the Organization Service path
 	CatalogueSearchEnabled bool `json:"catalogue_search_enabled"`

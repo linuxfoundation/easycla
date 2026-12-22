@@ -11,6 +11,7 @@ const ID1 = cfg('ID1');
 const ID2 = cfg('ID2');
 const CORP = cfg('CORPORATE_CONSOLE').replace(/\/$/, '');
 const KIND = cfg('CORPORATE_CONSOLE_KIND', 'v1');
+const FORWARDS = cfg('CORPORATE_CONSOLE_FORWARDS') === '1';
 const CONTRIB = cfg('CONTRIBUTOR_CONSOLE').replace(/\/$/, '');
 const PCC = cfg('PCC_URL').replace(/\/$/, '');
 const PCC_V1 = cfg('PCC_V1_URL').replace(/\/$/, '');
@@ -40,13 +41,34 @@ for (const who of [ID1, ID2]) {
     // ---- corporate console ----
     if (!CORP) skip(`${P}-CORP`, 'CORPORATE_CONSOLE not configured');
     else {
+      // lfx-self-serve#6268: where the corporate console forwards (CORPORATE_CONSOLE_FORWARDS=1), every one of its URLs sends the browser
+      // to the Company lens: the first Self Serve page it navigates to is the lens home or a company's EasyCLA page
+      const lensHops = [];
+      const onRequest = (r) => {
+        try {
+          const u = new URL(r.url());
+          if (r.isNavigationRequest() && r.frame() === page.mainFrame() && u.hostname === e2e.SS_HOST) lensHops.push(u.pathname);
+        } catch { /* a request without a frame */ }
+      };
+      const toLens = () => /^\/company(\/001[A-Za-z0-9]{15}\/easycla)?\/?$/.test(lensHops[0] || '');
+      page.on('request', onRequest);
       const how = await e2e.login(page, who, `${CORP}/`);
+      if (FORWARDS) await page.waitForURL((u) => u.hostname === e2e.SS_HOST, { timeout: 30000 }).catch(() => {});
       await settle(page);
+      const forwarded = lensHops.length > 0;
       const retired = /\/cb\/error-page/.test(new URL(page.url()).pathname) && (await has(page, /unauthorized_client/i));
-      if (retired) skip(`${P}-CORP-LOGIN`, `${who} corporate console (${KIND}): its Auth0 application no longer accepts logins (unauthorized_client); url=${new URL(page.url()).pathname}`);
+      if (FORWARDS || forwarded) {
+        check(`${P}-CORP-FORWARD`, toLens(), `${who} corporate console (${KIND}) login ${how}, sent to ${lensHops[0] || '(no Self Serve page)'}; url=${page.url().slice(0, 100)}`);
+        lensHops.length = 0;
+        await go(page, `${CORP}/foundation/${cfg('CORPORATE_FOUNDATION_SFID')}/cla`, 2000);
+        await page.waitForURL((u) => u.hostname === e2e.SS_HOST, { timeout: 30000 }).catch(() => {});
+        await settle(page, 2000);
+        await e2e.shot(page, `${who}-corp-forward`);
+        check(`${P}-CORP-FORWARD-DEEP-LINK`, toLens(), `a console page URL is sent to ${lensHops[0] || '(no Self Serve page)'}; url=${page.url().slice(0, 100)}`);
+      } else if (retired) skip(`${P}-CORP-LOGIN`, `${who} corporate console (${KIND}): its Auth0 application no longer accepts logins (unauthorized_client); url=${new URL(page.url()).pathname}`);
       else check(`${P}-CORP-LOGIN`, !e2e.isAuth0Host(new URL(page.url()).hostname), `${who} corporate console (${KIND}) login ${how}; url=${page.url().slice(0, 100)}`);
       for (const co of companies) {
-        if (!co.name || retired) continue;
+        if (!co.name || retired || FORWARDS || forwarded) continue;
         if (KIND === 'v1') {
           // v1: company picker or last company dashboard; "Projects with Signed CLAs" loads asynchronously
           const link = page.getByText(co.name, { exact: false }).first();
@@ -85,6 +107,7 @@ for (const who of [ID1, ID2]) {
           else info(`${P}-CORP-FOUNDATION-CLA`, `rendered=${noCrash} company/group named=${shown}; text=${text.slice(0, 120)}`);
         }
       }
+      page.off('request', onRequest);
     }
     // ---- contributor console landing ----
     if (!CONTRIB) skip(`${P}-CONTRIB-LANDING`, 'CONTRIBUTOR_CONSOLE not configured');
