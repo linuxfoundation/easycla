@@ -58,6 +58,7 @@ const (
 	notReadyOAuthPath      = "/oauth/token"
 	notReadyUsersPath      = "/user-service/v1/users"
 	notReadyOrgMissing     = `{"Message":"organization not found"}`
+	noACSGrants            = `{"userroles":{},"metadata":{"TotalSize":0}}`
 	notReadyRoleID         = "11111111-2222-4333-8444-555555555555"
 	notReadyContactRoleID  = "22222222-3333-4444-8555-666666666666"
 	notReadyACSGrantsPath  = "/acs/v1/api/users/rolescopes/organization"
@@ -72,6 +73,8 @@ type notReadyHTTP struct {
 	t                *testing.T
 	orgStatus        int
 	adminStatus      int
+	adminBody        string
+	userByID         string
 	users            string
 	acsScopes        string
 	acsStatus        int
@@ -107,10 +110,9 @@ func (h *notReadyHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 			body = notReadyOrgMissing
 		}
 	case r.URL.Host == designeePlatformHost && r.Method == http.MethodGet && r.URL.Path == notReadyOrgPath+"/adminscopes":
-		response.StatusCode, body = h.adminStatus, `{"userroles":[],"Metadata":{"TotalSize":0}}`
-		if h.adminStatus != http.StatusOK {
-			body = `{"Message":"admin lookup failed"}`
-		}
+		response.StatusCode, body = h.adminResponse()
+	case h.userByID != "" && strings.HasPrefix(r.URL.Path, "/user-service/v1/v1/users/"):
+		body = h.userByID
 	case r.URL.Host == designeePlatformHost && r.URL.Path == notReadyACSGrantsPath:
 		response.StatusCode, body = h.grantListResponse(r)
 	case r.URL.Host == designeePlatformHost && r.URL.Path == "/acs/v1/api/roles":
@@ -127,6 +129,16 @@ func (h *notReadyHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	response.Body = io.NopCloser(strings.NewReader(body))
 	return response, nil
+}
+
+func (h *notReadyHTTP) adminResponse() (int, string) {
+	switch {
+	case h.adminStatus != http.StatusOK:
+		return h.adminStatus, `{"Message":"admin lookup failed"}`
+	case h.adminBody != "":
+		return h.adminStatus, h.adminBody
+	}
+	return h.adminStatus, `{"userroles":[],"Metadata":{"TotalSize":0}}`
 }
 
 func (h *notReadyHTTP) usersResponse() (int, string) {
@@ -148,7 +160,7 @@ func (h *notReadyHTTP) grantListResponse(r *http.Request) (int, string) {
 	if h.acsStatus != 0 {
 		status = h.acsStatus
 	}
-	body := `{"userroles":{},"metadata":{"TotalSize":0}}`
+	body := noACSGrants
 	if h.acsScopes != "" {
 		body = h.acsScopes
 	}
@@ -728,23 +740,31 @@ func TestInviteCompanyAdminHandlerMapsUnknownOrganizationToNoAdmins(t *testing.T
 }
 
 func TestInviteCompanyAdminEmptyAdminsAndDependencyFailure(t *testing.T) {
-	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusInternalServerError} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			withDirectCLARoles(t, true)
-			transport := &notReadyHTTP{orgStatus: http.StatusOK, adminStatus: status}
-			setupNotReadyHTTP(t, transport)
-			result, err := newNotReadyService(t).InviteCompanyAdmin(context.Background(), true,
-				notReadyCompany.CompanyID, notReadyClaGroupID, "admin@example.invalid", "Admin", &v1User.User{UserID: notReadyRequester}, "")
-			assert.Nil(t, result)
-			if status == http.StatusInternalServerError {
-				require.Error(t, err)
-				assert.NotErrorIs(t, err, ErrNoOrgAdmins, "an outage must not look like an empty admin list")
-			} else {
-				require.ErrorIs(t, err, ErrNoOrgAdmins)
-			}
-			assert.Equal(t, 1, transport.count("GET "+notReadyOrgPath+"/adminscopes"))
-			assert.Zero(t, transport.count("GET "+notReadyUsersPath))
-			assert.Zero(t, transport.count("POST "+notReadyOrgPath+"/scopes"))
-		})
+	for _, direct := range []bool{true, false} {
+		for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusInternalServerError} {
+			t.Run(fmt.Sprintf("direct=%t/%s", direct, http.StatusText(status)), func(t *testing.T) {
+				withDirectCLARoles(t, direct)
+				transport := &notReadyHTTP{orgStatus: http.StatusOK, adminStatus: status, acsStatus: status}
+				setupNotReadyHTTP(t, transport)
+				result, err := newNotReadyService(t).InviteCompanyAdmin(context.Background(), true,
+					notReadyCompany.CompanyID, notReadyClaGroupID, "admin@example.invalid", "Admin", &v1User.User{UserID: notReadyRequester}, "")
+				assert.Nil(t, result)
+				if status == http.StatusInternalServerError {
+					require.Error(t, err)
+					assert.NotErrorIs(t, err, ErrNoOrgAdmins, "an outage must not look like an empty admin list")
+				} else {
+					require.ErrorIs(t, err, ErrNoOrgAdmins)
+				}
+				if direct {
+					assert.Zero(t, transport.count("GET "+notReadyOrgPath+"/adminscopes"), "the admins are read from ACS")
+					assert.Equal(t, 1, transport.count("GET "+notReadyACSGrantsPath))
+				} else {
+					assert.Equal(t, 1, transport.count("GET "+notReadyOrgPath+"/adminscopes"))
+					assert.Zero(t, transport.count("GET "+notReadyACSGrantsPath))
+				}
+				assert.Zero(t, transport.count("GET "+notReadyUsersPath))
+				assert.Zero(t, transport.count("POST "+notReadyOrgPath+"/scopes"))
+			})
+		}
 	}
 }

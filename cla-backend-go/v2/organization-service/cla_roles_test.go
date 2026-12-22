@@ -40,6 +40,8 @@ func setCLARoleMode(t *testing.T, enabled bool) {
 	load(updated)
 }
 
+const claRoleACSScopesPath = "/acs/v1/api/users/rolescopes/organization"
+
 type claRoleTransport func(*http.Request) (*http.Response, error)
 
 func (f claRoleTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -168,7 +170,7 @@ func TestDeleteCLARolePermissionsUsesExactGrantsAndPreservesLegacyMode(t *testin
 			legacyCalls, directReads := 0, 0
 			orgSwitch.set(claRoleTransport(func(r *http.Request) (*http.Response, error) {
 				switch {
-				case r.URL.Path == "/acs/v1/api/users/rolescopes/organization":
+				case r.URL.Path == claRoleACSScopesPath:
 					directReads++
 					assert.Equal(t, "false", r.Header.Get("X-LFX-CACHE"))
 					body := `{"userroles":{"jane":[{"role_name":"cla-manager","role_id":"manager-role","scopes":[
@@ -224,6 +226,94 @@ func TestDeleteCLARolePermissionsUsesExactGrantsAndPreservesLegacyMode(t *testin
 					}
 				}
 			}
+		})
+	}
+}
+
+func TestListCLAOrgUserAdminScopesReadsACSOnlyWhenDirect(t *testing.T) {
+	const orgID = "0014100000Te0G7AAJ"
+	for _, direct := range []bool{true, false} {
+		t.Run(fmt.Sprintf("direct=%t", direct), func(t *testing.T) {
+			setCLARoleMode(t, direct)
+			base := newOrgTestClient(t, false)
+			acsService.InitClient("https://"+orgTestPlatformHost, "test-key")
+			acsReads, legacyReads := 0, 0
+			orgSwitch.set(claRoleTransport(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.URL.Path == claRoleACSScopesPath:
+					acsReads++
+					assert.Equal(t, orgID, r.URL.Query().Get("orgid"))
+					return claRoleResponse(r, http.StatusOK, `{"userroles":{
+						"zoe":[{"role_name":"company-admin","role_id":"admin-role","scopes":[{"grant_id":"g1","object_type_name":"organization","object_id":"`+orgID+`"}]}],
+						"amy":[{"role_name":"cla-manager","role_id":"manager-role","scopes":[{"grant_id":"g2","object_type_name":"project|organization","object_id":"p1|`+orgID+`"}]},
+							{"role_name":"company-admin","role_id":"admin-role","scopes":[{"grant_id":"g3","object_type_name":"organization","object_id":"`+orgID+`"},{"grant_id":"g4","object_type_name":"project|organization","object_id":"p1|`+orgID+`"}]}],
+						"bob":[{"role_name":"contact","role_id":"contact-role","scopes":[{"grant_id":"g5","object_type_name":"organization","object_id":"`+orgID+`"}]}],
+						"eve":[{"role_name":"company-admin","role_id":"admin-role","scopes":[{"grant_id":"g6","object_type_name":"organization","object_id":"another-org"}]}]},
+						"metadata":{"TotalSize":4}}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/organization-service/v1/orgs/"+orgID+"/adminscopes":
+					legacyReads++
+					return claRoleResponse(r, http.StatusOK, `{"userroles":[{"Contact":{"ID":"003-legacy","Username":"legacy","Name":"Legacy Admin","EmailAddress":"l****y@e*****e.invalid"}}],"Metadata":{"TotalSize":1}}`)
+				case strings.HasPrefix(r.URL.Path, "/organization-service/"):
+					t.Errorf("the Organization Service must not be called: %s %s", r.Method, r.URL.Path)
+					return claRoleResponse(r, http.StatusInternalServerError, `{}`)
+				default:
+					return base.RoundTrip(r)
+				}
+			}))
+			admins, err := GetClient().ListCLAOrgUserAdminScopes(context.Background(), orgID)
+			require.NoError(t, err)
+			require.NotNil(t, admins)
+			var usernames []string
+			for _, admin := range admins.Userroles {
+				require.NotNil(t, admin.Contact)
+				usernames = append(usernames, admin.Contact.Username)
+			}
+			if direct {
+				assert.Equal(t, []string{"amy", "zoe"}, usernames, "every user with company-admin on the organization, once")
+				assert.Equal(t, 1, acsReads)
+				assert.Zero(t, legacyReads)
+				for _, admin := range admins.Userroles {
+					assert.Empty(t, admin.Contact.ID)
+					assert.Empty(t, admin.Contact.EmailAddress)
+				}
+			} else {
+				assert.Equal(t, []string{"legacy"}, usernames)
+				assert.Equal(t, "003-legacy", admins.Userroles[0].Contact.ID)
+				assert.Zero(t, acsReads)
+				assert.Equal(t, 1, legacyReads)
+			}
+		})
+	}
+}
+
+func TestListCLAOrgUserAdminScopesDirectErrors(t *testing.T) {
+	const orgID = "0014100000Te0G7AAJ"
+	for _, tc := range []struct {
+		status  int
+		wantErr bool
+	}{{http.StatusNotFound, false}, {http.StatusServiceUnavailable, true}} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			setCLARoleMode(t, true)
+			base := newOrgTestClient(t, false)
+			acsService.InitClient("https://"+orgTestPlatformHost, "test-key")
+			orgSwitch.set(claRoleTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == claRoleACSScopesPath {
+					return claRoleResponse(r, tc.status, `{"message":"no records found"}`)
+				}
+				if strings.HasPrefix(r.URL.Path, "/organization-service/") {
+					t.Errorf("the Organization Service must not be called: %s %s", r.Method, r.URL.Path)
+				}
+				return base.RoundTrip(r)
+			}))
+			admins, err := GetClient().ListCLAOrgUserAdminScopes(context.Background(), orgID)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, admins)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, admins)
+			assert.Empty(t, admins.Userroles)
 		})
 	}
 }

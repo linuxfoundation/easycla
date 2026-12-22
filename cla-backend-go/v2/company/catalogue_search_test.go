@@ -71,6 +71,7 @@ func withCatalogueSearch(t *testing.T, searcher orgService.CatalogueSearcher) {
 	})
 	updated := original
 	updated.MemberService.CatalogueSearchEnabled = true
+	updated.MemberService.ReadOrgEnabled = false
 	load(updated)
 	orgService.SetCatalogueSearcher(searcher)
 }

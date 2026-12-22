@@ -41,11 +41,13 @@ const deniedPath = (p) => /not-found|access-denied/.test(p) || p === '/' || /^\/
 // ("Select Company", zero data) instead of redirecting: denied as long as that company's name is not rendered
 const deniedOverview = (w, name) => deniedPath(w.path) || (/^\/(org|company)\/[^/]+\/overview$/.test(w.path) && !!name && !w.text.toLowerCase().includes(name.toLowerCase()));
 
-async function visit(page, p, shotName, settle = 7000) {
+async function visit(page, p, shotName, settle = 7000, until = null) {
   // a failed navigation (not the SSO redirect superseding it) must reach the outer handler: the checks below compare the
   // path/cards/text of whatever page is loaded and would otherwise judge the previous page - or a browser error page,
   // whose pathname "/" would even count as denied
   await page.goto(`${e2e.SS}${p}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch((err) => { if (!e2e.navigationSuperseded(err)) throw err; });
+  // a denied page is reached by a client-side redirect once the lens has loaded its data, which can take longer than the pause
+  if (until) await page.waitForURL((u) => until(u.pathname), { timeout: 30000 }).catch(() => {});
   await sleep(settle);
   if (/^chrome-error:/i.test(page.url())) throw new Error(`navigation to ${p} ended on a browser error page (${page.url()})`);
   await e2e.hideOverlays(page);
@@ -119,7 +121,7 @@ for (const who of [ID1, ID2]) {
         const slotVisible = (await slot.count()) ? await slot.getAttribute('data-visible') : 'absent';
         const trigger = await page.getByTestId('org-selector').first().isVisible().catch(() => false);
         check('B12-NO-ORG-LENS', deniedPath(lens.path) && lens.cards === 0 && !trigger && slotVisible !== 'true' && !crashed(lens), `no roles -> /org -> ${lens.path}; org selector visible=${trigger} slot data-visible=${slotVisible}; cards=${lens.cards}; text=${lens.text.slice(0, 80)}`);
-        const deep = await visit(page, `/org/${claOnly.sfid}/easycla`, 'id2-deep-cla-only-denied');
+        const deep = await visit(page, `/org/${claOnly.sfid}/easycla`, 'id2-deep-cla-only-denied', 7000, deniedPath);
         check('B12-DEEP-LINK-DENIED', deniedPath(deep.path) && deep.cards === 0 && !crashed(deep), summary(deep));
         info('B1-B8', `${ID2} is not a CLA manager of any organization right now: B1-B8 need the role (api/interactions.py W1 or m3_chain C8 grants it) - covered by the ID1 run only`);
       }
@@ -168,9 +170,9 @@ for (const who of [ID1, ID2]) {
 
     if (uiOk && other.sfid) {
       // B5: another company's organization view
-      const v = await visit(page, `/org/${other.sfid}/easycla`, `${who}-b5-other`);
-      const w = await visit(page, `/org/${other.sfid}/overview`, `${who}-b5-other-overview`, 6000);
       const noRole = !writers.includes(other.sfid) && !claOrgs.includes(other.sfid);
+      const v = await visit(page, `/org/${other.sfid}/easycla`, `${who}-b5-other`, 7000, noRole ? deniedPath : null);
+      const w = await visit(page, `/org/${other.sfid}/overview`, `${who}-b5-other-overview`, 6000);
       if (noRole) check(`B5-OTHER-COMPANY-DENIED-${P}`, deniedPath(v.path) && v.cards === 0 && deniedOverview(w, other.name) && !crashed(v) && !crashed(w), `${summary(v)} || overview -> ${w.path}`);
       else info(`B5-OTHER-COMPANY-${P}`, `${who} holds a role on OTHER_ORG ${other.sfid}: ${summary(v)}`);
     }

@@ -287,6 +287,15 @@ export function m3(session, { sfid, name, group, sig }) {
         e2e.info(cid, `row ${id} not on the first page; searched "${search}" -> visible=${seen}`);
       }
     }
+    // the tab and its search are paginated: a contributor with many acknowledgments has the row on a later page
+    const more = page.getByTestId('org-easycla-acknowledgments-load-more').getByRole('button');
+    let pages = 0;
+    while (!seen && pages < 20 && (await e2e.visible(more, 5000))) {
+      await more.click();
+      pages++;
+      seen = await e2e.visible(row, 8000);
+    }
+    if (pages) e2e.info(cid, `row ${id}: "Load more" clicked ${pages} time(s) -> visible=${seen}`);
     if (!seen) { e2e.check(cid, false, `acknowledgment row ${id} not rendered`); return null; }
     await row.getByTestId('org-easycla-acknowledgment-invalidate').getByRole('button').click();
     const dialog = page.getByTestId('org-easycla-invalidate-dialog');
