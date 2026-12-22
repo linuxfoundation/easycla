@@ -271,7 +271,7 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 	// 1. Resolve the company: the persisted row, or a transient (not yet persisted) model backed by the
 	// platform organization when this is the organization's first CCLA - the row is created later, inside
 	// requestCorporateSignature, only after every validation passed (#2751)
-	comp, err := ResolveSigningCompany(ctx, s.companyRepo, utils.StringValue(input.CompanySfid), input.SigningEntityName)
+	comp, err := ResolveSigningCompanyForCLAGroup(ctx, s.companyRepo, utils.StringValue(input.CompanySfid), input.SigningEntityName, expectedCLAGroupID)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("unable to resolve the signing company")
 		return nil, err
@@ -581,6 +581,22 @@ func ResolveSigningCompany(ctx context.Context, companyRepo SigningCompanyReader
 		CompanyName:       strings.TrimSpace(org.Name),
 		SigningEntityName: entityName,
 	}, nil
+}
+
+// SigningCompanyCLAGroupReader is the company lookup surface ResolveSigningCompanyForCLAGroup needs
+type SigningCompanyCLAGroupReader interface {
+	SigningCompanyReader
+	GetCompanyByExternalIDForCLAGroup(ctx context.Context, companySFID, claGroupID string) (*v1Models.Company, error)
+}
+
+// ResolveSigningCompanyForCLAGroup is ResolveSigningCompany, except that without a signing entity name a
+// persisted company is the row of its Salesforce ID holding an active CCLA for the CLA group, when there is one
+func ResolveSigningCompanyForCLAGroup(ctx context.Context, companyRepo SigningCompanyCLAGroupReader, companySFID, signingEntityName, claGroupID string) (*v1Models.Company, error) {
+	comp, err := ResolveSigningCompany(ctx, companyRepo, companySFID, signingEntityName)
+	if err != nil || comp == nil || signingEntityName != "" || claGroupID == "" || comp.CompanyID == "" || comp.CompanyExternalID == "" {
+		return comp, err
+	}
+	return companyRepo.GetCompanyByExternalIDForCLAGroup(ctx, comp.CompanyExternalID, claGroupID)
 }
 
 func (s *service) getCorporateSignatureCallbackUrl(companyId, projectId string) string {
