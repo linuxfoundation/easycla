@@ -1121,6 +1121,15 @@ func (s *service) GetCompanyProjectCLA(ctx context.Context, authUser *auth.User,
 	}
 	log.WithFields(f).Debugf("cla groups query finished - %d CLA Groups found", len(claGroupResponse.CLAGroups))
 
+	var siblings []*v1Models.Company
+	if (companyID == nil || *companyID == companySFID) && len(companyResponse.Companies) == 1 && companyResponse.Companies[0].CompanyExternalID != "" && companyResponse.Companies[0].CompanyID != companyResponse.Companies[0].CompanyExternalID {
+		var siblingsErr error
+		siblings, siblingsErr = s.siblingCompanies(ctx, companyResponse.Companies[0].CompanyExternalID, companyResponse.Companies[0].CompanyID)
+		if siblingsErr != nil {
+			return nil, siblingsErr
+		}
+	}
+
 	// Setup another channel to fetch all these results
 	type CompanyProjectCLAList struct {
 		CompanyProjectCLAError error
@@ -1148,6 +1157,14 @@ func (s *service) GetCompanyProjectCLA(ctx context.Context, authUser *auth.User,
 			for _, activeCLA := range activeCLAList.List {
 				// remove cla groups for which we have signed cla
 				delete(inactiveCLAGroups, activeCLA.ProjectID)
+			}
+			if siblingErr := s.addSiblingActiveCLAs(ctx, siblings, projectSFID, activeCLAList, inactiveCLAGroups); siblingErr != nil {
+				log.WithFields(f).Warnf("problem fetching the project active CLAs of the other company records, error: %+v", siblingErr)
+				companyProjectCLAChannel <- &CompanyProjectCLAList{
+					CompanyProjectCLAError: siblingErr,
+					CompanyProjectCLA:      nil,
+				}
+				return
 			}
 
 			var companyProjectCLA = &models.CompanyProjectCla{
@@ -1409,6 +1426,48 @@ func (s *service) getCLAGroupsUnderProjectOrFoundation(ctx context.Context, proj
 	log.WithFields(f).Debug("queries finished")
 
 	return result, nil
+}
+
+// siblingCompanies returns the other company records of the Salesforce ID, the oldest one first
+func (s *service) siblingCompanies(ctx context.Context, companySFID, companyID string) ([]*v1Models.Company, error) {
+	rows, err := s.companyRepo.GetCompaniesByExternalID(ctx, companySFID, true)
+	if err != nil {
+		return nil, err
+	}
+	var siblings []*v1Models.Company
+	for _, row := range rows {
+		if row.CompanyID != companyID {
+			siblings = append(siblings, row)
+		}
+	}
+	sort.SliceStable(siblings, func(i, j int) bool {
+		created, other := time.Time(siblings[i].Created), time.Time(siblings[j].Created)
+		if !created.Equal(other) {
+			return created.Before(other)
+		}
+		return siblings[i].CompanyID < siblings[j].CompanyID
+	})
+	return siblings, nil
+}
+
+// addSiblingActiveCLAs moves the CLA groups another company record has signed from the unsigned set to the signed list
+func (s *service) addSiblingActiveCLAs(ctx context.Context, siblings []*v1Models.Company, projectSFID string, active *models.ActiveClaList, unsigned map[string]*claGroupModel) error {
+	for _, sibling := range siblings {
+		if len(unsigned) == 0 {
+			break
+		}
+		siblingCLAs, err := s.GetCompanyProjectActiveCLAs(ctx, sibling.CompanyID, projectSFID)
+		if err != nil {
+			return err
+		}
+		for _, cla := range siblingCLAs.List {
+			if _, ok := unsigned[cla.ProjectID]; ok {
+				active.List = append(active.List, cla)
+				delete(unsigned, cla.ProjectID)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *service) GetCompanyClaGroups(ctx context.Context, companySFID string, pageSize, offset *int64) (*models.CompanyClaGroups, error) {

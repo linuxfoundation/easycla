@@ -74,7 +74,7 @@ func Configure(api *operations.ClaAPI, service IService, usersService users.Serv
 		reqID := utils.GetRequestID(params.XREQUESTID)
 		ctx := context.WithValue(context.Background(), utils.XREQUESTID, reqID) // nolint
 		// Persisted row when it exists, otherwise a non-persisted virtual company backed by the Salesforce org (#2751)
-		companyModel, err := service.ResolveCompany(ctx, params.CompanySFID)
+		companyModel, err := service.ResolveCompanyForCLAGroup(ctx, params.CompanySFID, utils.StringValue(params.ProjectID))
 		if err != nil {
 			msg := fmt.Sprintf("EasyCLA - 400 Bad Request - unable to get associated salesforce Organization using SFID: %s, error: %v", params.CompanySFID, err)
 			log.Warnf("%s", msg)

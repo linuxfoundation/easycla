@@ -8593,6 +8593,47 @@ func (h *Handlers) isUserApprovedByCCLASignature(ctx context.Context, user map[s
 	return false, nil
 }
 
+func activeCompanyCCLAs(items []map[string]types.AttributeValue) []map[string]types.AttributeValue {
+	matches := make([]map[string]types.AttributeValue, 0, 1)
+	for _, it := range items {
+		if strings.ToLower(strings.TrimSpace(getAttrString(it, "signature_reference_type"))) != "company" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(getAttrString(it, "signature_type"))) != "ccla" {
+			continue
+		}
+		if _, ok := it["signature_user_ccla_company_id"]; ok {
+			continue
+		}
+		if av, ok := it["signature_signed"].(*types.AttributeValueMemberBOOL); !ok || !av.Value {
+			continue
+		}
+		if av, ok := it["signature_approved"].(*types.AttributeValueMemberBOOL); !ok || !av.Value {
+			continue
+		}
+		matches = append(matches, it)
+	}
+	return matches
+}
+
+// siblingCompanyWithCCLA returns the first other company row for which lookup finds an active CCLA.
+func siblingCompanyWithCCLA(rows []map[string]types.AttributeValue, companyID string, lookup func(companyID string) ([]map[string]types.AttributeValue, error)) (map[string]types.AttributeValue, []map[string]types.AttributeValue, error) {
+	for _, row := range rows {
+		rowID := getAttrString(row, "company_id")
+		if rowID == "" || rowID == companyID {
+			continue
+		}
+		items, err := lookup(rowID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if matches := activeCompanyCCLAs(items); len(matches) > 0 {
+			return row, matches, nil
+		}
+	}
+	return nil, nil, nil
+}
+
 // employeeSignaturePrecheck loads project/company/user, ensures the user is affiliated with the company,
 // validates the company CCLA exists, and checks allowlist approval.
 
@@ -8617,6 +8658,7 @@ func (h *Handlers) employeeSignaturePrecheck(ctx context.Context, projectID, com
 	// looks companies up by SFID): use the parent row when one exists, otherwise the organization
 	// simply has no CCLA yet
 	rowless := false
+	companyRef := companyID
 	if !found && isSalesforceID(companyID) {
 		company, found, err = h.companies.QueryByExternalID(ctx, companyID)
 		if err != nil {
@@ -8675,6 +8717,21 @@ func (h *Handlers) employeeSignaturePrecheck(ctx context.Context, projectID, com
 			continue
 		}
 		matches = append(matches, it)
+	}
+	if len(matches) == 0 && companyRef != companyID {
+		rows, rowsErr := h.companies.QueryAllByExternalID(ctx, companyRef)
+		if rowsErr != nil {
+			return nil, nil, nil, nil, nil, rowsErr
+		}
+		sibling, siblingMatches, siblingErr := siblingCompanyWithCCLA(rows, companyID, func(id string) ([]map[string]types.AttributeValue, error) {
+			return h.signatures.QueryByProjectAndReference(ctx, projectID, id)
+		})
+		if siblingErr != nil {
+			return nil, nil, nil, nil, nil, siblingErr
+		}
+		if sibling != nil {
+			company, companyID, matches = sibling, getAttrString(sibling, "company_id"), siblingMatches
+		}
 	}
 
 	companyName := getAttrString(company, "company_name")

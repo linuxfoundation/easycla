@@ -234,6 +234,21 @@ func (mr *MockIRepositoryMockRecorder) GetCompanyByExternalID(ctx, companySFID i
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCompanyByExternalID", reflect.TypeOf((*MockIRepository)(nil).GetCompanyByExternalID), ctx, companySFID)
 }
 
+// GetCompanyByExternalIDForCLAGroup mocks base method.
+func (m *MockIRepository) GetCompanyByExternalIDForCLAGroup(ctx context.Context, companySFID, claGroupID string) (*models.Company, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetCompanyByExternalIDForCLAGroup", ctx, companySFID, claGroupID)
+	ret0, _ := ret[0].(*models.Company)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetCompanyByExternalIDForCLAGroup indicates an expected call of GetCompanyByExternalIDForCLAGroup.
+func (mr *MockIRepositoryMockRecorder) GetCompanyByExternalIDForCLAGroup(ctx, companySFID, claGroupID interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCompanyByExternalIDForCLAGroup", reflect.TypeOf((*MockIRepository)(nil).GetCompanyByExternalIDForCLAGroup), ctx, companySFID, claGroupID)
+}
+
 // GetCompanyByName mocks base method.
 func (m *MockIRepository) GetCompanyByName(ctx context.Context, companyName string) (*models.Company, error) {
 	m.ctrl.T.Helper()

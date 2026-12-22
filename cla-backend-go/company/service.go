@@ -46,6 +46,7 @@ type IService interface { // nolint
 	GetCompany(ctx context.Context, companyID string) (*models.Company, error)
 	GetCompanyByExternalID(ctx context.Context, companySFID string) (*models.Company, error)
 	ResolveCompany(ctx context.Context, companyIDOrSFID string) (*models.Company, error)
+	ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error)
 	GetCompaniesByExternalID(ctx context.Context, companySFID string, includeChildCompanies bool) ([]*models.Company, error)
 	GetCompanyBySigningEntityName(ctx context.Context, signingEntityName, companySFID string) (*models.Company, error)
 	SearchCompanyByName(ctx context.Context, companyName string, nextKey string) (*models.Companies, error)
@@ -725,6 +726,16 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 	return VirtualCompany(org.ID, org.Name), nil
 }
 
+// ResolveCompanyForCLAGroup is ResolveCompany, except that a company resolved through its Salesforce ID
+// is the row of that ID holding an active CCLA for the CLA group, when there is one
+func (s service) ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error) {
+	comp, err := s.ResolveCompany(ctx, companyIDOrSFID)
+	if err != nil || claGroupID == "" || comp.CompanyID == companyIDOrSFID || comp.CompanyID == comp.CompanyExternalID || comp.CompanyExternalID == "" {
+		return comp, err
+	}
+	return s.repo.GetCompanyByExternalIDForCLAGroup(ctx, comp.CompanyExternalID, claGroupID)
+}
+
 // VirtualCompany is the non-persisted view of an organization that has no EasyCLA row yet.
 func VirtualCompany(companySFID, companyName string) *models.Company {
 	return &models.Company{
@@ -828,6 +839,13 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 					log.WithFields(f).WithError(err).Warnf("problem checking if ccla is enabled for company: %s", company.CompanyID)
 					return
 				}
+				if !cclaEnabled {
+					cclaEnabled, err = s.isCCLAEnabledForSiblingCompany(ctx, company)
+					if err != nil {
+						log.WithFields(f).WithError(err).Warnf("problem checking if ccla is enabled for the other company records of: %s", org.ID)
+						return
+					}
+				}
 			}
 
 			hasB2BAccount := strings.TrimSpace(org.SalesforceB2BAccountID) != ""
@@ -891,6 +909,30 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 	})
 
 	return result, nil
+}
+
+// isCCLAEnabledForSiblingCompany reports whether another company record of the same Salesforce ID has CCLA enabled
+func (s service) isCCLAEnabledForSiblingCompany(ctx context.Context, company *models.Company) (bool, error) {
+	if company.CompanyExternalID == "" {
+		return false, nil
+	}
+	rows, err := s.repo.GetCompaniesByExternalID(ctx, company.CompanyExternalID, true)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.CompanyID == company.CompanyID {
+			continue
+		}
+		enabled, enabledErr := s.repo.IsCCLAEnabledForCompany(ctx, row.CompanyID)
+		if enabledErr != nil {
+			return false, enabledErr
+		}
+		if enabled {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // newCompanyWindow bounds how long a company row counts as new for the organization search (lfx-self-serve#3795)
