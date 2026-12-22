@@ -23,6 +23,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/company"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 	"github.com/linuxfoundation/easycla/cla-backend-go/user"
+	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 
 	"github.com/go-openapi/runtime/middleware"
 )
@@ -391,6 +392,9 @@ func Configure(api *operations.ClaAPI, service IService, usersService users.Serv
 				companyName = *params.CompanyName
 			}
 			log.Warnf("error occurred while search org %s. error = %s", companyName, err.Error())
+			if errors.Is(err, organization_service.ErrSearchFilter) {
+				return organization.NewSearchOrganizationBadRequest().WithXRequestID(reqID).WithPayload(errorResponse(err))
+			}
 			return organization.NewSearchOrganizationInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse(err))
 		}
 		return organization.NewSearchOrganizationOK().WithXRequestID(reqID).WithPayload(result)

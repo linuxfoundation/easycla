@@ -36,6 +36,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	v2Models "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
+	"github.com/linuxfoundation/easycla/cla-backend-go/orgimport"
 	"github.com/linuxfoundation/easycla/cla-backend-go/signatures"
 	"github.com/linuxfoundation/easycla/cla-backend-go/users"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
@@ -2141,7 +2142,12 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 	}
 	orgClient := orgService.GetClient()
 	log.WithFields(f).Debug("Looking up organization by name and website")
-	org, err := orgClient.SearchOrgLookup(ctx, &orgName, &websiteName)
+	if orgService.CatalogueSearchEnabled() {
+		if _, gate := sharedDomains.Shared(websiteName); gate == orgimport.ReasonSharedDomain {
+			return nil, organizations.NewLookupNotFound()
+		}
+	}
+	org, err := orgClient.LookupOrganization(ctx, &orgName, &websiteName)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("unable to lookup organization by name or website")
 		return nil, err
@@ -2151,7 +2157,9 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 	if org != nil {
 		var signingEntityName []string
 		// Sadly, search org lookup doesn't return signing entity name values
-		if org.Payload.ID != "" {
+		if org.Payload.ID != "" && orgService.CatalogueSearchEnabled() {
+			signingEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+		} else if org.Payload.ID != "" {
 			// lookup org with the signing entity name values
 			log.WithFields(f).Debugf("Looking up organization by ID: %s", org.Payload.ID)
 			orgModel, orgQueryErr := orgClient.GetOrganization(ctx, org.Payload.ID)

@@ -17,6 +17,8 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations"
 	v2CompanyOps "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/company"
+	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
+	orgModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 	v2ProjectServiceClient "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service/client/project"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -249,4 +251,102 @@ func TestRequestCompanyAdminHandlerWithoutABody(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "claManagerEmail is required")
 	assert.Equal(t, 0, service.calls, "the service is not called without the required email")
+}
+
+type byNameService struct {
+	Service
+	created *orgModels.Organization
+}
+
+func (s *byNameService) GetCompanyByName(_ context.Context, _ string) (*models.Company, error) {
+	if s.created == nil {
+		return nil, nil
+	}
+	return &models.Company{CompanyName: s.created.Name, CompanyExternalID: s.created.ID}, nil
+}
+
+func (s *byNameService) CreateCompanyFromSFModel(_ context.Context, org *orgModels.Organization, _ *auth.User) (*models.CompanyOutput, error) {
+	s.created = org
+	return &models.CompanyOutput{CompanyName: org.Name}, nil
+}
+
+// lfx-self-serve#6695: with the organization-search switch on the by-name fallback searches the catalogue and only
+// the organization of exactly that name becomes a company
+func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
+	orgs := []*memberService.B2BOrg{
+		{UID: testOtherCompanySFID, Name: "Acme Corp Labs", Website: "https://labs.acme.example"},
+		{UID: catalogueSFID, Name: "Acme Corp", Website: "https://acme.example"},
+		{UID: testCompanySFID, Name: "'Acme Corp'", Website: "https://quoted.acme.example"},
+		{UID: "0014100000Te0001AAA", Name: "Twin Corp", Website: "https://one.twin.example"},
+		{UID: "0014100000Te0002AAA", Name: "Twin Corp", Website: "https://two.twin.example"},
+	}
+	byName := func(t *testing.T, name string, more bool) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
+		searcher := &lookupCatalogue{t: t, orgs: orgs, more: more}
+		withCatalogueSearch(t, searcher)
+		setupCatalogueHTTP(t, 0)
+		api := operations.NewEasyclaAPI(nil)
+		service := &byNameService{}
+		Configure(api, service, nil, "")
+		require.NotNil(t, api.CompanyGetCompanyByNameHandler)
+		responder := api.CompanyGetCompanyByNameHandler.Handle(v2CompanyOps.GetCompanyByNameParams{
+			HTTPRequest: httptest.NewRequest(http.MethodGet, "/v4/company/name/x", nil),
+			CompanyName: name,
+		}, &auth.User{UserName: "tester"})
+		recorder := httptest.NewRecorder()
+		responder.WriteResponse(recorder, runtime.JSONProducer())
+		return recorder, service, searcher
+	}
+
+	t.Run("the organization of exactly that name becomes the company", func(t *testing.T) {
+		recorder, service, searcher := byName(t, "acme corp", false)
+
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		assert.Equal(t, []string{"name:acme corp"}, searcher.calls)
+		require.NotNil(t, service.created)
+		assert.Equal(t, catalogueSFID, service.created.ID, "the company row comes from the Salesforce Account of that name")
+		assert.Contains(t, recorder.Body.String(), catalogueSFID)
+	})
+
+	t.Run("apostrophes around a name belong to the name", func(t *testing.T) {
+		recorder, service, _ := byName(t, " 'Acme Corp' ", false)
+
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.NotNil(t, service.created)
+		assert.Equal(t, testCompanySFID, service.created.ID)
+	})
+
+	t.Run("a name that organizations only contain is not found and creates nothing", func(t *testing.T) {
+		recorder, service, searcher := byName(t, "Acme", false)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
+		assert.Equal(t, []string{"name:Acme"}, searcher.calls)
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("two organizations of the same name: 404 that says ambiguous and names both, nothing created", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Twin Corp", false)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "organization name 'Twin Corp' is ambiguous - 2 organizations of exactly this name: 0014100000Te0001AAA, 0014100000Te0002AAA - no company created")
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("more matches than one page: 404 that says the search is incomplete, nothing created", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Acme Corp", true)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "the search for organization name 'Acme Corp' is incomplete - more organizations match than one search page holds, of exactly this name on that page: "+catalogueSFID+" - no company created")
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
+		assert.Nil(t, service.created)
+	})
+
+	t.Run("more matches than one page and none of exactly that name on it: incomplete, not ambiguous", func(t *testing.T) {
+		recorder, service, _ := byName(t, "Acme", true)
+
+		assert.Equal(t, http.StatusNotFound, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), "is incomplete - more organizations match than one search page holds, of exactly this name on that page: none - no company created")
+		assert.NotContains(t, recorder.Body.String(), "ambiguous")
+		assert.Nil(t, service.created)
+	})
 }
