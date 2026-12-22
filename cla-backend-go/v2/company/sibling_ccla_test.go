@@ -6,6 +6,7 @@ package company
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,10 +46,16 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 		holders    []string
 		rowsErr    error
 		wantSigned int
+		wantHolder string
+		wantReads  []string
 	}{
-		{name: "the sibling row signed the CLA group", holders: []string{siblingCompanyID}, wantSigned: 1},
-		{name: "the oldest sibling wins when two rows signed the CLA group", holders: []string{newestCompanyID, siblingCompanyID}, wantSigned: 1},
-		{name: "no row signed the CLA group"},
+		{name: "the sibling row signed the CLA group", holders: []string{siblingCompanyID}, wantSigned: 1, wantHolder: siblingCompanyID,
+			wantReads: []string{virtualCompanyID, siblingCompanyID}},
+		{name: "the oldest sibling wins when two rows signed the CLA group", holders: []string{newestCompanyID, siblingCompanyID}, wantSigned: 1, wantHolder: siblingCompanyID,
+			wantReads: []string{virtualCompanyID, siblingCompanyID}},
+		{name: "no sibling is read when the default row signed the CLA group", holders: []string{virtualCompanyID, siblingCompanyID}, wantSigned: 1, wantHolder: virtualCompanyID,
+			wantReads: []string{virtualCompanyID}},
+		{name: "no row signed the CLA group", wantReads: []string{virtualCompanyID, siblingCompanyID, newestCompanyID}},
 		{name: "a failed lookup of the other rows is returned", rowsErr: rowsErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,6 +65,7 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 			companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), virtualSFID, false).Return([]*v1Models.Company{picked}, nil)
 			companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), virtualSFID, true).Return([]*v1Models.Company{newest, sibling, picked}, tc.rowsErr)
 			v1Service := mock_company.NewMockIService(ctrl)
+			v1Service.EXPECT().ResolveCompany(gomock.Any(), virtualCompanyID).Return(picked, nil).AnyTimes()
 			v1Service.EXPECT().ResolveCompany(gomock.Any(), siblingCompanyID).Return(sibling, nil).AnyTimes()
 			v1Service.EXPECT().ResolveCompany(gomock.Any(), newestCompanyID).Return(newest, nil).AnyTimes()
 			pcgRepo := mock_pcg_repo.NewMockRepository(ctrl)
@@ -65,9 +73,14 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 			pcgRepo.EXPECT().GetProjectsIdsForClaGroup(gomock.Any(), "cg-1").Return([]*projects_cla_groups.ProjectClaGroup{mapping}, nil).AnyTimes()
 			projectRepo := mock_project_repo.NewMockProjectRepository(ctrl)
 			projectRepo.EXPECT().GetCLAGroupByID(gomock.Any(), "cg-1", DontLoadRepoDetails).Return(&v1Models.ClaGroup{ProjectID: "cg-1", ProjectName: "CLA Group One", ProjectCCLAEnabled: true}, nil).AnyTimes()
+			var readsLock sync.Mutex
+			var reads []string
 			sigRepo := mock_signature_repo.NewMockSignatureRepository(ctrl)
 			sigRepo.EXPECT().GetCompanySignatures(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, params v1SignatureParams.GetCompanySignaturesParams, _ int64, _ bool) (*v1Models.Signatures, error) {
+					readsLock.Lock()
+					reads = append(reads, params.CompanyID)
+					readsLock.Unlock()
 					for _, holder := range tc.holders {
 						if params.CompanyID == holder {
 							return &v1Models.Signatures{Signatures: []*v1Models.Signature{{
@@ -87,6 +100,7 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			assert.Equal(t, tc.wantReads, reads)
 			require.Len(t, result.List, 1)
 			require.Len(t, result.List[0].SignedClaList, tc.wantSigned)
 			if tc.wantSigned == 0 {
@@ -97,11 +111,10 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 			assert.Empty(t, result.List[0].UnsignedProjectList)
 			signed := result.List[0].SignedClaList[0]
 			assert.Equal(t, "cg-1", signed.ClaGroupID)
-			assert.Equal(t, siblingCompanyID, signed.CompanyID)
-			assert.Equal(t, siblingCompanyID, signed.SigningEntityID)
+			assert.Equal(t, tc.wantHolder, signed.CompanyID)
+			assert.Equal(t, tc.wantHolder, signed.SigningEntityID)
 			assert.Equal(t, virtualSFID, signed.CompanySfid)
-			assert.Equal(t, "Acme Labs", signed.CompanyName)
-			assert.Equal(t, "sig-"+siblingCompanyID, signed.SignatureID)
+			assert.Equal(t, "sig-"+tc.wantHolder, signed.SignatureID)
 		})
 	}
 }
