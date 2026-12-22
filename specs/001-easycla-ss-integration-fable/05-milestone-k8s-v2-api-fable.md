@@ -91,7 +91,7 @@ It stays as today for the contributor: one click on the PR check, and EasyCLA kn
 
 Only a GitHub login can tell which account is signed in. The GitHub accounts linked to the LF login cannot, and relying on them would add a linking step and the cases where an account is linked to another LF login. GitLab works the same way, so the PR flow does not wait for GitLab account linking in Self Serve.
 
-One rule covers both ways into the signing page: a signature binds only to an account proven by a login with GitHub or GitLab, either at signing (the PR flow) or when the account was linked to the LF login (the "Sign a CLA" entry in the Me Lens).
+One rule covers both ways into the signing page: a signature binds a GitHub or GitLab account only when that account is proven by a login with GitHub or GitLab, either at signing (the PR flow) or when the account was linked to the LF login (the "Sign a CLA" entry in the Me Lens). Gerrit is not affected: there a signature binds to the LF login, as today.
 
 Before the switch, the page works on today's API with today's login step.
 
