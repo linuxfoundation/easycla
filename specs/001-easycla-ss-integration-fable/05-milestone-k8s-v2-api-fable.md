@@ -9,7 +9,7 @@
 
 EasyCLA runs like every other LFX v2 service: on the Kubernetes cluster, behind the `lfx-api` gateway, with Heimdall and OpenFGA deciding who may do what, and with its data in Postgres. The old stacks and DynamoDB are switched off.
 
-The target is **the same behaviour**. Contributors, companies and project teams see the same screens and the same rules. No new feature is part of M5.
+The target is **the same behaviour**. Contributors, companies and project teams see the same screens and the same rules. M5 adds two things on purpose: the CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)) and fewer DocuSign envelopes ([lfx-self-serve#7296](https://github.com/linuxfoundation/lfx-self-serve/issues/7296)). Nothing else is new.
 
 ## Decided
 
@@ -17,6 +17,8 @@ The target is **the same behaviour**. Contributors, companies and project teams 
 - **A new repo, `lfx-easycla`**, laid out like the two rewrites: `backend/` (Go service, chart, database migrations, import scripts) and `docs/rewrite/` for the detailed design. A `frontend/` is added only if a separate Contributor Console is kept (see Contributor flow). This repo keeps running today's system until the switch.
 - **Built next to today's system, then switched.** Until the switch, today's system stays live and is the only place where data changes.
 - **Phase 0 starts now, next to M4.** The authorization model is designed after this plan and the architecture are agreed.
+- **The CLA Maintainer role is built in M5, not in M4** ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)). It is built once, on the new service and the new permission model, and released with M5. In M4 it would be built on the old architecture and thrown away soon after. M4 closes without the role. The product owner's confirmation is requested.
+- **Fewer DocuSign envelopes come with M5, not before** ([lfx-self-serve#7296](https://github.com/linuxfoundation/lfx-self-serve/issues/7296)). Today about a quarter of the ICLA envelopes are repeats for a contributor who already has one. The new service uses the open envelope again, and creates none for a contributor who has already signed. It is not changed on today's system first: a regression in signing there could block contributors, on a system that is about to retire.
 
 ## How it is built and switched
 
@@ -124,7 +126,7 @@ Designed in phase 0, after this plan and the architecture are agreed. Starting p
 |---|---|
 | CLA Manager of a company for a CLA Group (ACS role) | `manager` on a new `ccla` object, linked to its company (`b2b_org`) and its CLA Group. This is the architect's direction from 2026-10-29 |
 | Project roles in ACS: program roles, LF staff roles, `admin`, `viewer` | Relations on a new `cla_group` object, derived from the project's existing `writer_guard` and `auditor_guard`, which are the Self Serve Manage and View roles |
-| CLA Maintainer (a new role, [lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812); see decision 7) | `maintainer` on `cla_group` |
+| CLA Maintainer (a new role, built in M5: [lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)) | `maintainer` on `cla_group` |
 | Contributor | Routes that act only for the signed-in user; the identity comes from the token, never from the request. Whether each signature also carries a relation for its signer is part of the design (see My CLAs below) |
 | Gerrit login check | `member` of a team |
 
@@ -145,9 +147,9 @@ Moving project rights from ACS roles to Self Serve roles changes who has access.
 | 1 | Service and deployment | The `lfx-easycla` repo, Go service, Helm charts, ArgoCD app per environment, secrets from AWS Secrets Manager |
 | 2 | Authorization | CLA types in the platform model; a gateway rule with a real check for every guarded route; permissions published on every change |
 | 3 | Data | Postgres schema; import from the about 19 DynamoDB tables that is safe to run again; copy of the signed PDFs; verify scripts |
-| 4 | Contributor flow | PR check for GitHub and GitLab, Gerrit check, ICLA signing, employee acknowledgement |
+| 4 | Contributor flow | PR check for GitHub and GitLab, Gerrit check, ICLA signing without repeat DocuSign envelopes, employee acknowledgement |
 | 5 | Company flow | CCLA signing, CLA Managers, approval lists |
-| 6 | Project flow | CLA Groups, templates, repositories, signatures, activity log |
+| 6 | Project flow | CLA Groups, templates, repositories, signatures, activity log, and the CLA Maintainer role |
 | 7 | Background work | An outbox and NATS replace the six stream Lambdas; CronJobs replace the four scheduled Lambdas; e-mail goes through the platform e-mail service |
 | 8 | Callers | Self Serve server module with the contributor signing pages, Auth0 action, GitHub App and GitLab hook addresses |
 | 9 | Platform services | Projects come from the v2 Project Service and users from the auth service, so the v1 Project Service and the v1 User Service are no longer called. This also ends the temporary trust rule P10 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md). New routes use v2 ids (project, `b2b_org`); Salesforce ids and EasyCLA's own company id are kept only to map the import |
@@ -155,7 +157,7 @@ Moving project rights from ACS roles to Self Serve roles changes who has access.
 
 Not in M5:
 
-- New features or changed rules, except where a role cannot be mapped one to one.
+- New features or changed rules, except the two named in the goal, and where a role cannot be mapped one to one.
 - A redesign of the signing steps.
 - Changes to other Self Serve screens.
 - Leaving the v1 Organization Service. That stays its own work ([lfx-self-serve#4993](https://github.com/linuxfoundation/lfx-self-serve/issues/4993)). The new service reads organizations through member-service from the start, which today's code can already do behind a switch, and calls the v1 Organization Service only for what member-service cannot do yet.
@@ -189,20 +191,14 @@ The point of no return is the first real change recorded in Postgres: a signatur
 | # | Decision | Recommendation | Who |
 |---|---|---|---|
 | 1 | Contributor flow: in Self Serve, or a separate Console | Self Serve, as a signing-only page that goes live before the switch. Suggested to the product owner; it reverses the decision of 2026-08-06 | Product owner, EasyCLA tech lead |
-| 2 | Authorization model | Start from the table above. The design includes the CLA Maintainer role, whichever milestone builds it (row 7) | Architect |
+| 2 | Authorization model | Start from the table above. The design includes the CLA Maintainer role | Architect |
 | 3 | Who gains or loses access | Compare, then sign off the differences | Product owner |
 | 4 | After the point of no return | Fix forward. Today's data stays untouched as the record up to the switch | Product owner, engineering lead |
 | 5 | Pause of signing and management | Accept a short planned pause. Crowdfunding planned 45 to 60 minutes; the length here comes from the rehearsals | Product owner |
 | 6 | Approval to build | Decide when phase 0 is done | Engineering leadership |
-| 7 | CLA Maintainer role ([lfx-self-serve#6812](https://github.com/linuxfoundation/lfx-self-serve/issues/6812)): built in M4 or in M5 | If the M5 build is approved, build the role once, on the new model, as part of M5, and do not build it on ACS for M4. If M5 is not approved, build it in M4 on ACS. It would be the one new feature in M5 | Product owner, EasyCLA tech lead |
+| 7 | ICLA signing without DocuSign, by click-to-agree ([lfx-self-serve#7653](https://github.com/linuxfoundation/lfx-self-serve/issues/7653)) | Decide before the contributor flow is built, because it decides whether that flow needs DocuSign for ICLAs at all. ICLAs are about 96% of EasyCLA's envelopes | Product owner, legal |
 
-Three conditions go with row 7:
-
-- **It is the product owner's decision.** The role was asked for in M4, and M5 delivers it months later.
-- **It needs a date.** It is decided together with the approval to build (row 6), so the role is not left between two milestones.
-- **The role ships after the switch, not in it.** The model has the `maintainer` relation from the start, but the role's screens are released as the first feature after the switch. The switch then still compares like with like.
-
-The design of the role is the same on both paths, so it starts now, with the authorization model.
+The CLA Maintainer role is no longer an open decision (see Decided). Nobody holds the role on the day of the switch, so the comparison of who has access still compares like with like.
 
 ## Risks
 
@@ -216,7 +212,8 @@ The design of the role is the same on both paths, so it starts now, with the aut
 | An outside address breaks: open pull requests, unsigned envelopes, webhooks | The old addresses keep forwarding. Redelivery and the DocuSign check close the gap |
 | A caller nobody knows about | Route usage is measured in phase 0. After the switch the old addresses log every call they cannot forward |
 | The Corporate CLA Console or the PCC module is still live | The switch waits for [lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264) and for the end of M4's parallel period |
-| "While we are rewriting…" | The same behaviour is the spec. Anything else is its own ticket |
+| "While we are rewriting…" | The same behaviour is the spec, with the two additions named in the goal. Anything else is its own ticket |
+| The two additions move the release date | Both are sized with the build. The CLA Maintainer role has five build tasks of its own |
 
 ## Exit criteria
 
@@ -234,5 +231,6 @@ The design of the role is the same on both paths, so it starts now, with the aut
 - Contributor Console: Angular 13, 8 routes, 26 components, about 6,400 lines. 25 backend calls in one file, 4 of them unused.
 - Data (production, 2026-12-04): about 65,900 signed ICLAs, 82 CLA Groups, about 4,000 repositories.
 - Last 12 months (2026-12-16): about 11,400 ICLAs signed from GitHub pull requests, 15 through Gerrit, 3 through GitLab, and 362 CCLAs. 3,605 enabled GitHub repositories and 16 enabled GitLab projects.
+- DocuSign, week to 2026-12-21: 413 new ICLAs and 156 repeat envelopes, so about 600 repeats a month.
 - Traffic in about ten weeks to 2026-12-16: about 7.2 million GitHub events, about 48,000 opens of the link on the PR check, about 5,000 ICLA signing requests.
 - The two rewrites: a Go service on Postgres and a Nuxt 4 frontend in one repo each. Mentorship took about ten weeks from first commit to cutover. EasyCLA is larger, because four outside systems call it and its signatures are legal records.
