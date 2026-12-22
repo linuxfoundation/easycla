@@ -171,7 +171,7 @@ Not in M5:
 | 2 | Dev switch | The full switch in dev, as the first rehearsal | Dev runs only on the new system |
 | 3 | Production run | Step 3 above: deployed to production, test import, end-to-end tests through the test App, answers compared. The import is repeated and timed | An agreed number of days with no unexplained difference |
 | 4 | Switch | See below | The exit criteria start counting |
-| 5 | Clean-up | The old host names are pointed at the gateway, so forwarding no longer needs the old stacks. Then the old stacks, gateway config, ACS roles and today's Console are removed. DynamoDB is kept read-only, then archived | Nothing of the old deployment is left |
+| 5 | Clean-up | The old host names are pointed at the gateway, so forwarding no longer needs the old stacks. Then the old stacks, gateway config, ACS roles and today's Console are removed. The landing page becomes a redirect, because the badge in old pull request comments keeps linking to it ([lfx-self-serve#7687](https://github.com/linuxfoundation/lfx-self-serve/issues/7687)). DynamoDB is kept read-only, then archived | Nothing of the old deployment is left |
 
 Phase 0 also checks what could not be read from the code: the private settings of the GitHub App and of its login (the webhook and callback addresses, which only an organization admin can open), and every part of today's system that still writes data while signing is paused (the PR check, GitLab token refresh, the user subscriber). It also matches every use of the v1 Project Service and the v1 User Service in today's code to its v2 counterpart.
 
@@ -211,7 +211,7 @@ The CLA Maintainer role is no longer an open decision (see Decided). Nobody hold
 | Contributors meet a new signing page | Signing only, with the same steps. It goes live behind a flag before the switch, with today's Console as the fallback. Browser tests cover the three flows (ICLA, company, Gerrit) |
 | An outside address breaks: open pull requests, unsigned envelopes, webhooks | The old addresses keep forwarding. Redelivery and the DocuSign check close the gap |
 | A caller nobody knows about | Route usage is measured in phase 0. After the switch the old addresses log every call they cannot forward |
-| The Corporate CLA Console or the PCC module is still live | The switch waits for [lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264) and for the end of M4's parallel period |
+| A UI that retires is still live: the Corporate CLA Console, the PCC module or an old v1 console | The switch waits for [lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264) and for the end of M4's parallel period. The old v1 console hosts become redirects before the switch: the corporate one with [lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264), the other two in [lfx-self-serve#7687](https://github.com/linuxfoundation/lfx-self-serve/issues/7687). The Org Dashboard already redirects to Self Serve |
 | "While we are rewriting…" | The same behaviour is the spec, with the two additions named in the goal. Anything else is its own ticket |
 | The two additions move the release date | Both are sized with the build. The CLA Maintainer role has five build tasks of its own |
 
