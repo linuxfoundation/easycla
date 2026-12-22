@@ -24,7 +24,7 @@ The target is **the same behaviour**. Contributors, companies and project teams 
 
 Both rewrites went this way, and it fits EasyCLA. One difference between them: Crowdfunding went behind Heimdall and OpenFGA in a second step after its switch, while Mentorship did both at once, as this plan does.
 
-1. **Build the new system complete in dev.** A new Go service, structured like the two rewrites. The contributor screens move into Self Serve (see Contributor flow). The PR check, the signing flow and the approval rules are copied from `cla-backend-go` with their tests, not written again. The service offers only the routes today's callers use, not the 315 routes of the three API generations.
+1. **Build the new system complete in dev.** A new Go service, structured like the two rewrites. The contributor screens move into Self Serve (see Contributor flow). The PR check, the signing flow and the approval rules are copied from `cla-backend-go` with their tests, not written again. So is the GitHub webhook handling in front of the PR check, which lives in `cla-backend-legacy`: pull requests, `/easycla` comments and the merge queue. The service offers only the routes today's callers use, not the 315 routes of the three API generations.
 2. **Copy the data one way.** An import from DynamoDB to Postgres that is safe to run again. Nothing is synced back and nothing is written twice.
 3. **Run it in production before anyone depends on it.** The new system is deployed to production and filled by a test import. It is tested end to end through a second GitHub App that is installed only on a test organization. Every environment already has its own GitHub App, so this is one more of the same. Its answers are compared with today's system: who is covered for which CLA Group, and what each list shows. Until the switch it posts nothing to real pull requests and sends no e-mail to real users.
 4. **Switch everything in one window.** Pause, last import, verify, switch the callers, test. Today's system and its data are not touched, so the way back stays open until the first real change in Postgres.
@@ -180,7 +180,7 @@ Phase 0 also checks what could not be read from the code: the private settings o
 1. **Pause** signing and management in today's system, with a maintenance message. PR checks keep running there.
 2. **Import** one last time into empty tables and **verify**: counts and content per table, every signature row by row, the copied PDFs.
 3. **Go or no-go.** Everything up to here is undone by lifting the pause.
-4. **Switch.** First everything in today's system that still writes (found in phase 0) is stopped, and its tables are imported once more. Then the callers switch as in the table above.
+4. **Switch.** First everything in today's system that still writes (found in phase 0) is stopped, and its tables are imported once more and verified the same way as in step 2. Only when that check passes do the callers switch, as in the table above.
 5. **Test** with test accounts on a test CLA Group: a pull request, an ICLA, a CCLA and a Gerrit login. These records are not real changes.
 6. **Open and catch up**: GitHub events from the window are redelivered within GitHub's 3 days, open GitLab merge requests are checked again, and DocuSign is asked for the state of every open envelope.
 
