@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -121,6 +122,44 @@ func (s *CompaniesStore) QueryByExternalID(ctx context.Context, companyExternalI
 	}
 	winner := PickParentCompany(items)
 	return winner, winner != nil, nil
+}
+
+// QueryAllByExternalID returns every company row of a Salesforce organization ID, the oldest one first.
+func (s *CompaniesStore) QueryAllByExternalID(ctx context.Context, companyExternalID string) ([]map[string]types.AttributeValue, error) {
+	if s == nil || s.client == nil {
+		return nil, nil
+	}
+
+	items := make([]map[string]types.AttributeValue, 0, 1)
+	var startKey map[string]types.AttributeValue
+	for {
+		out, err := s.client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(s.table),
+			IndexName:              aws.String("external-company-index"),
+			KeyConditionExpression: aws.String("company_external_id = :e"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":e": &types.AttributeValueMemberS{Value: companyExternalID},
+			},
+			ExclusiveStartKey: startKey,
+		})
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, out.Items...)
+		if len(out.LastEvaluatedKey) == 0 {
+			break
+		}
+		startKey = out.LastEvaluatedKey
+	}
+	SortCompaniesOldestFirst(items)
+	return items, nil
+}
+
+// SortCompaniesOldestFirst orders company rows by creation date, the smallest company_id first on ties.
+func SortCompaniesOldestFirst(items []map[string]types.AttributeValue) {
+	sort.SliceStable(items, func(i, j int) bool {
+		return companyRowIsOlder(items[i], items[j])
+	})
 }
 
 // PickParentCompany selects the parent row among the rows of one organization (see QueryByExternalID).

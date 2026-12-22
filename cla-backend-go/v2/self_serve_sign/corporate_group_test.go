@@ -115,7 +115,17 @@ func signingGroup(id string) *v1Models.ClaGroup {
 
 type signingCompanies struct {
 	company.IRepository
-	model *v1Models.Company
+	model        *v1Models.Company
+	groupRow     *v1Models.Company
+	groupLookups []string
+}
+
+func (r *signingCompanies) GetCompanyByExternalIDForCLAGroup(_ context.Context, companySFID, claGroupID string) (*v1Models.Company, error) {
+	r.groupLookups = append(r.groupLookups, companySFID+"|"+claGroupID)
+	if r.groupRow != nil {
+		return r.groupRow, nil
+	}
+	return r.model, nil
 }
 
 func (r *signingCompanies) GetCompanyByExternalID(_ context.Context, _ string) (*v1Models.Company, error) {
@@ -146,12 +156,18 @@ func (s *signingUsers) GetUserByUserName(_ string, _ bool) (*v1Models.User, erro
 
 type signingSignatures struct {
 	signatures.SignatureService
-	queriedGroup string
-	saved        []*signatures.ItemSignature
+	queriedGroup   string
+	queriedCompany string
+	signedCompany  string
+	saved          []*signatures.ItemSignature
 }
 
-func (s *signingSignatures) GetCorporateSignatures(_ context.Context, projectID, _ string, _, _ *bool) ([]*v1Models.Signature, error) {
+func (s *signingSignatures) GetCorporateSignatures(_ context.Context, projectID, companyID string, _, _ *bool) ([]*v1Models.Signature, error) {
 	s.queriedGroup = projectID
+	s.queriedCompany = companyID
+	if s.signedCompany != "" && companyID == s.signedCompany {
+		return []*v1Models.Signature{{SignatureID: "existing-ccla", SignatureSigned: true, SignatureApproved: true}}, nil
+	}
 	return nil, nil
 }
 

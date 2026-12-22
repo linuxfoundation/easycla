@@ -530,6 +530,7 @@ func TestSearchOrganizationByNameAddsNewCompanyNotListed(t *testing.T) {
 				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), canonical).Return(found, nil)
 				repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(found, nil)
 				repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil).Times(tc.cclaLookups)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), tc.rowID, true).Return([]*models.Company{found}, nil)
 
 				result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme New", "", tc.includeSigningEntityName, "")
 
