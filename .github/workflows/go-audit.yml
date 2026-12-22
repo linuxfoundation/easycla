@@ -31,7 +31,7 @@ jobs:
     - name: Setup Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.26.11'
+        go-version: '1.26.12'
 
     # Node runs scripts/govulncheck-filter.mjs
     - name: Setup Node

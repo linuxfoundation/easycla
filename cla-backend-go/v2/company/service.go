@@ -1453,6 +1453,9 @@ func (s *service) siblingCompanies(ctx context.Context, companySFID, companyID s
 // addSiblingActiveCLAs moves the CLA groups another company record has signed from the unsigned set to the signed list
 func (s *service) addSiblingActiveCLAs(ctx context.Context, siblings []*v1Models.Company, projectSFID string, active *models.ActiveClaList, unsigned map[string]*claGroupModel) error {
 	for _, sibling := range siblings {
+		if len(unsigned) == 0 {
+			break
+		}
 		siblingCLAs, err := s.GetCompanyProjectActiveCLAs(ctx, sibling.CompanyID, projectSFID)
 		if err != nil {
 			return err
