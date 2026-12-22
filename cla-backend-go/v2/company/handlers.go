@@ -525,7 +525,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 					if existingErr != nil {
 						msg := fmt.Sprintf("unable to look up company '%s'", orgModels[0].Name)
 						log.WithFields(f).WithError(existingErr).Warn(msg)
-						return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, existingErr))
+						return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, msg))
 					}
 					if existing != nil {
 						return company.NewGetCompanyByNameOK().WithXRequestID(reqID).WithPayload(existing)
