@@ -146,6 +146,7 @@ func TestSearchOrganizationsInTheCatalogue(t *testing.T) {
 		{name: "a website wins over a name", orgName: "acme", website: "acme.example", wantCalls: []string{"website:acme.example"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
 		{name: "name eq keeps the exact name", filter: "name eq acme limited", wantCalls: []string{"name:acme limited"}, wantIDs: []string{readOrgSFID}},
 		{name: "name eq takes a quoted value", filter: " Name eq 'Acme BPM' ", wantCalls: []string{"name:Acme BPM"}, wantIDs: []string{readOrgSFID2}},
+		{name: "name eq wins over a website", website: "acme.example", filter: "name eq Acme BPM", wantCalls: []string{"name:Acme BPM"}, wantIDs: []string{readOrgSFID2}},
 		{name: "website eq finds by domain", filter: "website eq acme.example", wantCalls: []string{"website:acme.example"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
 		{name: "name eq keeps an apostrophe of the name", filter: "name eq Acme'", wantCalls: []string{"name:Acme'"}},
 	} {
@@ -169,11 +170,13 @@ func TestSearchOrganizationsInTheCatalogue(t *testing.T) {
 			assert.ErrorIs(t, err, ErrSearchFilter)
 		})
 	}
-	t.Run("a catalogue failure is returned", func(t *testing.T) {
-		failure := errors.New("query-service: GET /query/resources returned 502")
+	t.Run("a catalogue failure is answered without its cause", func(t *testing.T) {
+		failure := errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")
 		setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
 		_, _, err := GetClient().SearchOrganizations(context.Background(), "acme", "", "", 10)
-		assert.ErrorIs(t, err, failure)
+		assert.ErrorIs(t, err, ErrCatalogueUnavailable)
+		assert.NotErrorIs(t, err, failure)
+		assert.NotContains(t, err.Error(), "upstream")
 	})
 }
 
@@ -229,11 +232,13 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 			assert.Nil(t, found)
 		})
 	}
-	t.Run("on returns a catalogue failure", func(t *testing.T) {
-		failure := errors.New("query-service: GET /query/resources returned 502")
+	t.Run("on answers a catalogue failure without its cause", func(t *testing.T) {
+		failure := errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")
 		setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
 		found, err := GetClient().LookupOrganization(context.Background(), nil, &website)
-		assert.ErrorIs(t, err, failure)
+		assert.ErrorIs(t, err, ErrCatalogueUnavailable)
+		assert.NotErrorIs(t, err, failure)
+		assert.NotContains(t, err.Error(), "upstream")
 		assert.Nil(t, found)
 	})
 }
