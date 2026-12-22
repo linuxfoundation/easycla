@@ -252,3 +252,16 @@ func TestTokenForbiddenIsFlagged(t *testing.T) {
 	assert.Contains(t, err.Error(), "Client is not authorized")
 	assert.Zero(t, fake.getCalls)
 }
+
+func TestGetB2BOrgDecodesTheCatalogueFields(t *testing.T) {
+	fake := &fakeMemberService{status: http.StatusOK, response: map[string]interface{}{
+		"uid": syntheticSFID18, "name": "Synthetic Org", "website": "https://synthetic.example", "primary_domain": "synthetic.example",
+		"domain_aliases": []string{"synthetic.org"}, "industry": "Software", "sector": "Technology", "number_of_employees": 250, "is_member": true,
+	}}
+	org, err := newTestClient(t, fake).GetB2BOrg(context.Background(), syntheticSFID18)
+	require.NoError(t, err)
+	assert.Equal(t, &B2BOrg{
+		UID: syntheticSFID18, Name: "Synthetic Org", Website: "https://synthetic.example", PrimaryDomain: "synthetic.example",
+		DomainAliases: []string{"synthetic.org"}, Industry: "Software", Sector: "Technology", NumberOfEmployees: 250,
+	}, org)
+}

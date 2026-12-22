@@ -30,6 +30,9 @@ import (
 // companyByNamePage is the one page of the organization search that the lookup of a company by name reads
 const companyByNamePage = 1000
 
+// ambiguousNameIDs is the most organization ids the answer for an ambiguous company name lists
+const ambiguousNameIDs = 10
+
 // Configure sets up the middleware handlers
 func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo projects_cla_groups.Repository, LFXPortalURL string) { // nolint
 
@@ -483,10 +486,33 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 			if err != nil || companyModel == nil {
 				log.WithFields(f).Warnf("unable to lookup company by name '%s' in local database. trying organization service...", params.CompanyName)
 				osClient := organization_service.GetClient()
-				orgModels, _, orgLookupErr := osClient.SearchOrganizationPage(ctx, params.CompanyName, "", "", companyByNamePage)
-				if orgLookupErr != nil || len(orgModels) == 0 {
+				// the catalogue lists every organization whose name contains the text: only the exact name may become a company
+				filter := ""
+				if organization_service.CatalogueSearchEnabled() {
+					filter = "name eq '" + strings.TrimSpace(params.CompanyName) + "'"
+				}
+				orgModels, more, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", filter, companyByNamePage)
+				ambiguous := organization_service.CatalogueSearchEnabled() && (len(orgModels) > 1 || more)
+				if orgLookupErr != nil || len(orgModels) == 0 || ambiguous {
 					msg := fmt.Sprintf("unable to locate organization '%s' in the organization service", params.CompanyName)
-					log.WithFields(f).WithError(err).Warn(msg)
+					if orgLookupErr == nil && ambiguous {
+						ids := make([]string, 0, len(orgModels))
+						for _, org := range orgModels {
+							if len(ids) < ambiguousNameIDs {
+								ids = append(ids, org.ID)
+							}
+						}
+						found := "none"
+						if len(ids) > 0 {
+							found = strings.Join(ids, ", ")
+						}
+						msg = fmt.Sprintf("organization name '%s' is ambiguous - %d organizations of exactly this name: %s - no company created", params.CompanyName, len(orgModels), found)
+						if more {
+							msg = fmt.Sprintf("the search for organization name '%s' is incomplete - more organizations match than one search page holds, of exactly this name on that page: %s - no company created",
+								params.CompanyName, found)
+						}
+					}
+					log.WithFields(f).WithError(orgLookupErr).Warn(msg)
 					return company.NewGetCompanyByNameNotFound().WithXRequestID(reqID).WithPayload(utils.ErrorResponseNotFound(reqID, msg))
 				}
 
@@ -494,7 +520,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				companyModelOutput, companyCreateErr := service.CreateCompanyFromSFModel(ctx, orgModels[0], authUser)
 				if companyCreateErr != nil || companyModelOutput == nil {
 					msg := fmt.Sprintf("unable to create company '%s' from salesforce record", params.CompanyName)
-					log.WithFields(f).WithError(err).Warn(msg)
+					log.WithFields(f).WithError(companyCreateErr).Warn(msg)
 					return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, companyCreateErr))
 				}
 

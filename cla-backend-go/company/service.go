@@ -791,7 +791,7 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 
 	osc := organization_service.GetClient()
 	log.WithFields(f).Debug("Searching organizations by name and website...")
-	orgs, more, err := osc.SearchOrganizationPage(ctx, orgName, websiteName, filter, searchResultLimit)
+	orgs, more, err := osc.SearchOrganizations(ctx, orgName, websiteName, filter, searchResultLimit)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("problem searching organizations by name and website")
 		return nil, err
@@ -962,7 +962,11 @@ func (s service) newCompanyNotListed(ctx context.Context, orgName string, includ
 		}
 		upstream = org
 	}
-	if upstream == nil && cut {
+	if upstream == nil && organization_service.CatalogueSearchEnabled() {
+		if org, orgErr := organization_service.GetClient().CatalogueAccount(ctx, company.CompanyExternalID); orgErr == nil {
+			upstream = org
+		}
+	} else if upstream == nil && cut {
 		if org, orgErr := organization_service.GetClient().GetOrganization(ctx, company.CompanyExternalID); orgErr == nil {
 			upstream = org
 		}

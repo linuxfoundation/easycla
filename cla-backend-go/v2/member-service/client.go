@@ -87,6 +87,11 @@ type B2BOrg struct {
 	Name          string `json:"name"`
 	Website       string `json:"website,omitempty"`
 	PrimaryDomain string `json:"primary_domain,omitempty"`
+
+	DomainAliases     []string `json:"domain_aliases,omitempty"`
+	Industry          string   `json:"industry,omitempty"`
+	Sector            string   `json:"sector,omitempty"`
+	NumberOfEmployees int64    `json:"number_of_employees,omitempty"`
 }
 
 // Client is the member-service client
