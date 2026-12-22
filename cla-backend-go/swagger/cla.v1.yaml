@@ -1071,6 +1071,7 @@ paths:
           in: path
           type: string
           required: true
+        - $ref: "#/parameters/projectID"
       responses:
         '200':
           description: 'Success'

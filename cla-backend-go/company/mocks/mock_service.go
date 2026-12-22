@@ -264,6 +264,21 @@ func (mr *MockIServiceMockRecorder) ResolveCompany(ctx, companyIDOrSFID interfac
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveCompany", reflect.TypeOf((*MockIService)(nil).ResolveCompany), ctx, companyIDOrSFID)
 }
 
+// ResolveCompanyForCLAGroup mocks base method.
+func (m *MockIService) ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResolveCompanyForCLAGroup", ctx, companyIDOrSFID, claGroupID)
+	ret0, _ := ret[0].(*models.Company)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ResolveCompanyForCLAGroup indicates an expected call of ResolveCompanyForCLAGroup.
+func (mr *MockIServiceMockRecorder) ResolveCompanyForCLAGroup(ctx, companyIDOrSFID, claGroupID interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveCompanyForCLAGroup", reflect.TypeOf((*MockIService)(nil).ResolveCompanyForCLAGroup), ctx, companyIDOrSFID, claGroupID)
+}
+
 // SearchCompanyByName mocks base method.
 func (m *MockIService) SearchCompanyByName(ctx context.Context, companyName, nextKey string) (*models.Companies, error) {
 	m.ctrl.T.Helper()
