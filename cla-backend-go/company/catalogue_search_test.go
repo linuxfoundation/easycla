@@ -38,6 +38,7 @@ type searchCatalogue struct {
 	forbidden bool
 	orgs      []*memberService.B2BOrg
 	more      bool
+	err       error
 	account   *memberService.B2BOrg
 	calls     []string
 }
@@ -58,7 +59,7 @@ func (c *searchCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) (
 		c.t.Errorf("the catalogue must not be searched, got name %q", name)
 	}
 	c.calls = append(c.calls, "name:"+name)
-	return c.orgs, c.more, nil
+	return c.orgs, c.more, c.err
 }
 
 func (c *searchCatalogue) FindB2BOrgsByDomain(_ context.Context, website string, _ int) ([]*memberService.B2BOrg, bool, error) {
@@ -161,6 +162,34 @@ func TestSearchOrganizationByNameReadsTheCatalogue(t *testing.T) {
 		})
 	}
 
+	t.Run("on with signing entity names asked for: no company lookup for the catalogue rows, which carry none", func(t *testing.T) {
+		transport := setupResolveHTTP(t, nil, orgServiceRow)
+		setCatalogueSearch(t, true, &searchCatalogue{t: t, orgs: catalogue})
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		repo := mock_company.NewMockIRepository(ctrl)
+		repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme").Return(nil, nil)
+
+		result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme", "", true, "")
+
+		require.NoError(t, err)
+		assert.Empty(t, result.List)
+		assert.Empty(t, orgServiceSearches(transport))
+	})
+
+	t.Run("on answers a catalogue failure without its cause", func(t *testing.T) {
+		transport := setupResolveHTTP(t, nil, orgServiceRow)
+		setCatalogueSearch(t, true, &searchCatalogue{t: t, err: errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")})
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		_, err := newResolveService(mock_company.NewMockIRepository(ctrl)).SearchOrganizationByName(context.Background(), "Acme", "", false, "")
+
+		assert.ErrorIs(t, err, organizationService.ErrCatalogueUnavailable)
+		assert.NotContains(t, err.Error(), "upstream")
+		assert.Empty(t, orgServiceSearches(transport))
+	})
+
 	t.Run("on refuses a filter the catalogue does not know", func(t *testing.T) {
 		transport := setupResolveHTTP(t, nil, orgServiceRow)
 		setCatalogueSearch(t, true, &searchCatalogue{t: t, forbidden: true})
@@ -249,7 +278,8 @@ func TestSearchOrganizationHandlerRefusesAnUnknownFilter(t *testing.T) {
 		want int
 	}{
 		{name: "unknown filter", err: fmt.Errorf("%w: industry eq IT", organizationService.ErrSearchFilter), want: http.StatusBadRequest},
-		{name: "another failure", err: errors.New("query-service: GET /query/resources returned 502"), want: http.StatusInternalServerError},
+		{name: "catalogue not available", err: organizationService.ErrCatalogueUnavailable, want: http.StatusInternalServerError},
+		{name: "another failure", err: errors.New("organization service: 502"), want: http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)

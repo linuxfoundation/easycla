@@ -27,13 +27,28 @@ func (c *Client) SearchB2BOrgs(ctx context.Context, name string, limit int) (org
 	return c.queryB2BOrgs(ctx, url.Values{"name": {name}, "sort": {"best_match"}}, limit)
 }
 
-// FindB2BOrgsByDomain returns the catalogue organizations whose primary domain is the website's host.
+// FindB2BOrgsByDomain returns the catalogue organizations whose primary domain is the website's host, in any case and
+// with or without a leading www.
 func (c *Client) FindB2BOrgsByDomain(ctx context.Context, website string, limit int) (orgs []*B2BOrg, more bool, err error) {
 	domain := WebsiteDomain(website)
 	if domain == "" {
 		return nil, false, nil
 	}
-	return c.queryB2BOrgs(ctx, url.Values{"filters": {"primary_domain:" + domain}}, limit)
+	seen := map[string]bool{}
+	for _, term := range []string{domain, "www." + domain} {
+		found, cut, findErr := c.queryB2BOrgs(ctx, url.Values{"name": {term}}, limit)
+		if findErr != nil {
+			return nil, false, findErr
+		}
+		more = more || cut
+		for _, org := range found {
+			if WebsiteDomain(org.PrimaryDomain) == domain && !seen[org.UID] {
+				seen[org.UID] = true
+				orgs = append(orgs, org)
+			}
+		}
+	}
+	return orgs, more, nil
 }
 
 // WebsiteDomain is the lower-case host of a website without scheme, port, path and a leading www.

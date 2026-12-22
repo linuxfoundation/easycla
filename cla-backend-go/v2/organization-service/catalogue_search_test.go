@@ -89,9 +89,9 @@ func orgServiceSearchCalls(transport *orgTestTransport) []string {
 }
 
 var (
-	catalogueInfosys = &memberService.B2BOrg{UID: readOrgSFID, Name: "Infosys Limited", Website: "http://infosys.com", PrimaryDomain: "infosys.com",
-		DomainAliases: []string{"infy.com", "infosys.org"}, Industry: "IT", Sector: "Technology", NumberOfEmployees: 300000}
-	catalogueInfosysBPM = &memberService.B2BOrg{UID: readOrgSFID2, Name: "Infosys BPM"}
+	catalogueAcme = &memberService.B2BOrg{UID: readOrgSFID, Name: "Acme Limited", Website: "http://acme.example", PrimaryDomain: "acme.example",
+		DomainAliases: []string{"acme.invalid", "acme-alias.example"}, Industry: "IT", Sector: "Technology", NumberOfEmployees: 1000}
+	catalogueAcmeBPM = &memberService.B2BOrg{UID: readOrgSFID2, Name: "Acme BPM"}
 )
 
 func TestCatalogueSearchNeedsTheSwitchAndACatalogue(t *testing.T) {
@@ -105,7 +105,7 @@ func TestCatalogueSearchNeedsTheSwitchAndACatalogue(t *testing.T) {
 
 func TestSearchOrganizationsFollowsTheSwitch(t *testing.T) {
 	t.Run("off searches the Organization Service only", func(t *testing.T) {
-		setCatalogueSearch(t, false, &strictSearcher{t: t, forbidden: true, orgs: []*memberService.B2BOrg{catalogueInfosys}})
+		setCatalogueSearch(t, false, &strictSearcher{t: t, forbidden: true, orgs: []*memberService.B2BOrg{catalogueAcme}})
 		transport := newOrgTestClient(t, false)
 		orgs, _, err := GetClient().SearchOrganizations(context.Background(), "linux", "", "", 10)
 		require.NoError(t, err)
@@ -114,40 +114,41 @@ func TestSearchOrganizationsFollowsTheSwitch(t *testing.T) {
 		assert.Equal(t, []string{"GET /organization-service/v1/orgs/search"}, orgServiceSearchCalls(transport))
 	})
 	t.Run("on searches the catalogue only", func(t *testing.T) {
-		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueInfosys, nil, catalogueInfosysBPM}, more: true}
+		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueAcme, nil, catalogueAcmeBPM}, more: true}
 		setCatalogueSearch(t, true, searcher)
 		transport := newOrgTestClient(t, false)
-		orgs, more, err := GetClient().SearchOrganizations(context.Background(), "infosys", "", "", 10)
+		orgs, more, err := GetClient().SearchOrganizations(context.Background(), "acme", "", "", 10)
 		require.NoError(t, err)
 		assert.True(t, more)
 		require.Len(t, orgs, 2)
 		assert.Equal(t, readOrgSFID, orgs[0].ID)
 		assert.Equal(t, readOrgSFID, orgs[0].SalesforceB2BAccountID, "every catalogue row is a Salesforce B2B account")
-		assert.Equal(t, "Infosys Limited", orgs[0].Name)
-		assert.Equal(t, "http://infosys.com", orgs[0].Link)
-		assert.Equal(t, "infosys.com", orgs[0].Domains)
-		assert.Equal(t, "infy.com,infosys.org", orgs[0].DomainAlias)
-		assert.Equal(t, "300000", orgs[0].Employees)
+		assert.Equal(t, "Acme Limited", orgs[0].Name)
+		assert.Equal(t, "http://acme.example", orgs[0].Link)
+		assert.Equal(t, "acme.example", orgs[0].Domains)
+		assert.Equal(t, "acme.invalid,acme-alias.example", orgs[0].DomainAlias)
+		assert.Equal(t, "1000", orgs[0].Employees)
 		assert.Equal(t, readOrgSFID2, orgs[1].SalesforceB2BAccountID)
-		assert.Equal(t, []string{"name:infosys"}, searcher.calls)
+		assert.Equal(t, []string{"name:acme"}, searcher.calls)
 		assert.Empty(t, orgServiceSearchCalls(transport))
 	})
 }
 
 func TestSearchOrganizationsInTheCatalogue(t *testing.T) {
-	both := []*memberService.B2BOrg{catalogueInfosys, catalogueInfosysBPM}
+	both := []*memberService.B2BOrg{catalogueAcme, catalogueAcmeBPM}
 	for _, tc := range []struct {
 		name, orgName, website, filter string
 		wantCalls                      []string
 		wantIDs                        []string
 	}{
 		{name: "a name keeps the organizations named so", orgName: " BPM ", wantCalls: []string{"name: BPM "}, wantIDs: []string{readOrgSFID2}},
-		{name: "a website finds by domain", website: "https://www.infosys.com", wantCalls: []string{"website:https://www.infosys.com"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
-		{name: "a website wins over a name", orgName: "infosys", website: "infosys.com", wantCalls: []string{"website:infosys.com"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
-		{name: "name eq keeps the exact name", filter: "name eq infosys limited", wantCalls: []string{"name:infosys limited"}, wantIDs: []string{readOrgSFID}},
-		{name: "name eq takes a quoted value", filter: " Name eq 'Infosys BPM' ", wantCalls: []string{"name:Infosys BPM"}, wantIDs: []string{readOrgSFID2}},
-		{name: "website eq finds by domain", filter: "website eq infosys.com", wantCalls: []string{"website:infosys.com"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
-		{name: "name eq keeps an apostrophe of the name", filter: "name eq Infosys'", wantCalls: []string{"name:Infosys'"}},
+		{name: "a website finds by domain", website: "https://www.acme.example", wantCalls: []string{"website:https://www.acme.example"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
+		{name: "a website wins over a name", orgName: "acme", website: "acme.example", wantCalls: []string{"website:acme.example"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
+		{name: "name eq keeps the exact name", filter: "name eq acme limited", wantCalls: []string{"name:acme limited"}, wantIDs: []string{readOrgSFID}},
+		{name: "name eq takes a quoted value", filter: " Name eq 'Acme BPM' ", wantCalls: []string{"name:Acme BPM"}, wantIDs: []string{readOrgSFID2}},
+		{name: "name eq wins over a website", website: "acme.example", filter: "name eq Acme BPM", wantCalls: []string{"name:Acme BPM"}, wantIDs: []string{readOrgSFID2}},
+		{name: "website eq finds by domain", filter: "website eq acme.example", wantCalls: []string{"website:acme.example"}, wantIDs: []string{readOrgSFID, readOrgSFID2}},
+		{name: "name eq keeps an apostrophe of the name", filter: "name eq Acme'", wantCalls: []string{"name:Acme'"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			searcher := &strictSearcher{t: t, orgs: both}
@@ -162,23 +163,25 @@ func TestSearchOrganizationsInTheCatalogue(t *testing.T) {
 			assert.Equal(t, tc.wantCalls, searcher.calls)
 		})
 	}
-	for _, filter := range []string{"name ne Infosys", "industry eq IT", "name eq ", "name"} {
+	for _, filter := range []string{"name ne Acme", "industry eq IT", "name eq ", "name"} {
 		t.Run("refuses "+filter, func(t *testing.T) {
 			setCatalogueSearch(t, true, &strictSearcher{t: t, forbidden: true})
-			_, _, err := GetClient().SearchOrganizations(context.Background(), "infosys", "", filter, 10)
+			_, _, err := GetClient().SearchOrganizations(context.Background(), "acme", "", filter, 10)
 			assert.ErrorIs(t, err, ErrSearchFilter)
 		})
 	}
-	t.Run("a catalogue failure is returned", func(t *testing.T) {
-		failure := errors.New("query-service: GET /query/resources returned 502")
+	t.Run("a catalogue failure is answered without its cause", func(t *testing.T) {
+		failure := errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")
 		setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
-		_, _, err := GetClient().SearchOrganizations(context.Background(), "infosys", "", "", 10)
-		assert.ErrorIs(t, err, failure)
+		_, _, err := GetClient().SearchOrganizations(context.Background(), "acme", "", "", 10)
+		assert.ErrorIs(t, err, ErrCatalogueUnavailable)
+		assert.NotErrorIs(t, err, failure)
+		assert.NotContains(t, err.Error(), "upstream")
 	})
 }
 
 func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
-	website, name, none := "https://infosys.com", "infosys limited", ""
+	website, name, none := "https://acme.example", "acme limited", ""
 	t.Run("off looks up in the Organization Service only", func(t *testing.T) {
 		setCatalogueSearch(t, false, &strictSearcher{t: t, forbidden: true})
 		transport := newOrgTestClient(t, true)
@@ -188,30 +191,30 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 		assert.Equal(t, []string{"GET /organization-service/v1/lookup"}, orgServiceSearchCalls(transport))
 	})
 	t.Run("on resolves a website to the one organization of that domain", func(t *testing.T) {
-		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueInfosys}}
+		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueAcme}}
 		setCatalogueSearch(t, true, searcher)
 		transport := newOrgTestClient(t, true)
 		found, err := GetClient().LookupOrganization(context.Background(), &name, &website)
 		require.NoError(t, err)
 		assert.Equal(t, readOrgSFID, found.Payload.ID)
-		assert.Equal(t, "Infosys Limited", found.Payload.Name)
-		assert.Equal(t, "http://infosys.com", found.Payload.Link)
+		assert.Equal(t, "Acme Limited", found.Payload.Name)
+		assert.Equal(t, "http://acme.example", found.Payload.Link)
 		assert.Equal(t, "IT", found.Payload.Industry)
 		assert.Equal(t, "Technology", found.Payload.Sector)
-		assert.Equal(t, "300000", found.Payload.Employees)
-		assert.Equal(t, []string{"website:https://infosys.com"}, searcher.calls)
+		assert.Equal(t, "1000", found.Payload.Employees)
+		assert.Equal(t, []string{"website:https://acme.example"}, searcher.calls)
 		assert.Empty(t, orgServiceSearchCalls(transport))
 	})
 	t.Run("on resolves a name to the one organization of exactly that name", func(t *testing.T) {
-		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueInfosysBPM, catalogueInfosys}}
+		searcher := &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueAcmeBPM, catalogueAcme}}
 		setCatalogueSearch(t, true, searcher)
 		found, err := GetClient().LookupOrganization(context.Background(), &name, &none)
 		require.NoError(t, err)
 		assert.Equal(t, readOrgSFID, found.Payload.ID)
-		assert.Equal(t, []string{"name:infosys limited"}, searcher.calls)
+		assert.Equal(t, []string{"name:acme limited"}, searcher.calls)
 	})
 	t.Run("on answers not found for a name with more matches than one page", func(t *testing.T) {
-		setCatalogueSearch(t, true, &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueInfosys}, more: true})
+		setCatalogueSearch(t, true, &strictSearcher{t: t, orgs: []*memberService.B2BOrg{catalogueAcme}, more: true})
 		found, err := GetClient().LookupOrganization(context.Background(), &name, &none)
 		var notFound *organizations.LookupNotFound
 		assert.True(t, errors.As(err, &notFound), "got %v", err)
@@ -219,7 +222,7 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 	})
 	for label, orgs := range map[string][]*memberService.B2BOrg{
 		"no match":        nil,
-		"several matches": {catalogueInfosys, catalogueInfosysBPM},
+		"several matches": {catalogueAcme, catalogueAcmeBPM},
 	} {
 		t.Run("on answers not found for "+label, func(t *testing.T) {
 			setCatalogueSearch(t, true, &strictSearcher{t: t, orgs: orgs})
@@ -229,26 +232,28 @@ func TestLookupOrganizationFollowsTheSwitch(t *testing.T) {
 			assert.Nil(t, found)
 		})
 	}
-	t.Run("on returns a catalogue failure", func(t *testing.T) {
-		failure := errors.New("query-service: GET /query/resources returned 502")
+	t.Run("on answers a catalogue failure without its cause", func(t *testing.T) {
+		failure := errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")
 		setCatalogueSearch(t, true, &strictSearcher{t: t, err: failure})
 		found, err := GetClient().LookupOrganization(context.Background(), nil, &website)
-		assert.ErrorIs(t, err, failure)
+		assert.ErrorIs(t, err, ErrCatalogueUnavailable)
+		assert.NotErrorIs(t, err, failure)
+		assert.NotContains(t, err.Error(), "upstream")
 		assert.Nil(t, found)
 	})
 }
 
 func TestCatalogueAccount(t *testing.T) {
 	t.Run("an Account of the catalogue", func(t *testing.T) {
-		searcher := &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID[:15], Name: "Infosys Limited", Website: "http://infosys.com"}}
+		searcher := &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID[:15], Name: "Acme Limited", Website: "http://acme.example"}}
 		setCatalogueSearch(t, true, searcher)
 		org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID[:15])
 		require.NoError(t, err)
 		require.NotNil(t, org)
 		assert.Equal(t, readOrgSFID, org.ID)
 		assert.Equal(t, readOrgSFID, org.SalesforceB2BAccountID)
-		assert.Equal(t, "Infosys Limited", org.Name)
-		assert.Equal(t, "http://infosys.com", org.Link)
+		assert.Equal(t, "Acme Limited", org.Name)
+		assert.Equal(t, "http://acme.example", org.Link)
 		assert.Equal(t, []string{"get:" + readOrgSFID}, searcher.calls)
 	})
 	for label, failure := range map[string]error{
@@ -276,7 +281,7 @@ func TestCatalogueAccount(t *testing.T) {
 		assert.Nil(t, org)
 	})
 	t.Run("another Account than the one asked for is an error", func(t *testing.T) {
-		setCatalogueSearch(t, true, &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID2, Name: "Google LLC"}})
+		setCatalogueSearch(t, true, &strictSearcher{t: t, account: &memberService.B2BOrg{UID: readOrgSFID2, Name: "Example LLC"}})
 		org, err := GetClient().CatalogueAccount(context.Background(), readOrgSFID)
 		require.Error(t, err)
 		assert.Nil(t, org)

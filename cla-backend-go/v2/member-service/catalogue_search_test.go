@@ -59,8 +59,8 @@ func newQueryTestClient(t *testing.T, fake *fakeQueryService) *Client {
 }
 
 const catalogueTwoRows = `{"resources":[
-	{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Infosys Limited","website":"http://infosys.com","primary_domain":"infosys.com","domain_aliases":["infy.com"],"industry":"IT","number_of_employees":300000}},
-	{"type":"b2b_org","id":"b2b_org:0014100000Te02DAAR","data":{"name":"Google LLC","website":"http://google.com"}},
+	{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","website":"http://acme.example","primary_domain":"acme.example","domain_aliases":["acme.invalid"],"industry":"IT","number_of_employees":1000}},
+	{"type":"b2b_org","id":"b2b_org:0014100000Te02DAAR","data":{"name":"Example LLC","website":"http://example.org"}},
 	{"type":"b2b_org","id":"b2b_org:not-an-account","data":{"name":"Broken"}},
 	{"type":"b2b_org","id":"b2b_org:0014100000Te2QjAAJ"}
 ],"page_token":"next"}`
@@ -73,8 +73,8 @@ func TestSearchB2BOrgs(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, more, "a page token means the catalogue has more matches")
 	require.Len(t, orgs, 2, "rows without an Account id or without data are left out")
-	assert.Equal(t, &B2BOrg{UID: "0014100000Te0G7AAJ", Name: "Infosys Limited", Website: "http://infosys.com", PrimaryDomain: "infosys.com",
-		DomainAliases: []string{"infy.com"}, Industry: "IT", NumberOfEmployees: 300000}, orgs[0])
+	assert.Equal(t, &B2BOrg{UID: "0014100000Te0G7AAJ", Name: "Acme Limited", Website: "http://acme.example", PrimaryDomain: "acme.example",
+		DomainAliases: []string{"acme.invalid"}, Industry: "IT", NumberOfEmployees: 1000}, orgs[0])
 	assert.Equal(t, "0014100000Te02DAAR", orgs[1].UID, "the id of the row stands in for a missing uid")
 	require.Len(t, fake.queries, 1)
 	assert.Equal(t, url.Values{"type": {"b2b_org"}, "name": {"info"}, "sort": {"best_match"}, "page_size": {"25"}, "v": {"1"}}, fake.queries[0])
@@ -93,24 +93,37 @@ func TestSearchB2BOrgsWithoutANameAsksNothing(t *testing.T) {
 }
 
 func TestFindB2BOrgsByDomain(t *testing.T) {
-	fake := &fakeQueryService{body: `{"resources":[{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Infosys Limited"}}],"page_token":null}`}
+	fake := &fakeQueryService{body: `{"resources":[
+		{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","primary_domain":"WWW.Acme.Example"}},
+		{"type":"b2b_org","id":"b2b_org:0014100000Te02DAAR","data":{"uid":"0014100000Te02DAAR","name":"Acme Example","primary_domain":"acme.example"}},
+		{"type":"b2b_org","id":"b2b_org:0014100000Te2QjAAJ","data":{"uid":"0014100000Te2QjAAJ","name":"Acme Org","primary_domain":"acme.example.org","domain_aliases":["acme.example"]}},
+		{"type":"b2b_org","id":"b2b_org:0014100000Te2RjAAJ","data":{"uid":"0014100000Te2RjAAJ","name":"acme.example fans"}}
+	],"page_token":null}`}
 	client := newQueryTestClient(t, fake)
 
-	for _, website := range []string{"infosys.com", "https://www.Infosys.com/about?x=1", " HTTP://INFOSYS.COM:443 "} {
+	for _, website := range []string{"acme.example", "https://www.Acme.example/about?x=1", " HTTP://ACME.EXAMPLE:443 "} {
 		orgs, more, err := client.FindB2BOrgsByDomain(context.Background(), website, 0)
 		require.NoError(t, err, website)
 		assert.False(t, more, website)
-		require.Len(t, orgs, 1, website)
+		require.Len(t, orgs, 2, website)
+		assert.Equal(t, []string{"0014100000Te0G7AAJ", "0014100000Te02DAAR"}, []string{orgs[0].UID, orgs[1].UID}, website)
 	}
-	require.Len(t, fake.queries, 3)
-	for _, query := range fake.queries {
-		assert.Equal(t, url.Values{"type": {"b2b_org"}, "filters": {"primary_domain:infosys.com"}, "page_size": {"1000"}, "v": {"1"}}, query)
+	require.Len(t, fake.queries, 6)
+	for i, query := range fake.queries {
+		term := []string{"acme.example", "www.acme.example"}[i%2]
+		assert.Equal(t, url.Values{"type": {"b2b_org"}, "name": {term}, "page_size": {"1000"}, "v": {"1"}}, query)
 	}
 
 	orgs, _, err := client.FindB2BOrgsByDomain(context.Background(), " ", 10)
 	require.NoError(t, err)
 	assert.Empty(t, orgs)
-	assert.Len(t, fake.queries, 3, "no website, no search")
+	assert.Len(t, fake.queries, 6, "no website, no search")
+
+	fake.body = `{"resources":[{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","primary_domain":"acme.example"}}],"page_token":"next"}`
+	orgs, more, err := client.FindB2BOrgsByDomain(context.Background(), "acme.example", 1)
+	require.NoError(t, err)
+	assert.True(t, more, "a cut search is reported")
+	assert.Len(t, orgs, 1)
 }
 
 func TestCatalogueSearchPageSizeIsCapped(t *testing.T) {

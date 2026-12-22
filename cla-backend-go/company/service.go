@@ -819,6 +819,9 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 		go func(org *orgServiceModels.Organization) {
 			defer wg.Done()
 			defer func() { <-lookups }()
+			if includeSigningEntityName && len(org.SigningEntityName) == 0 {
+				return
+			}
 			// get company by external ID
 			cclaEnabled := false
 			company, err := s.repo.GetCompanyByExternalID(ctx, org.ID)
