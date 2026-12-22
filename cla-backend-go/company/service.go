@@ -721,7 +721,7 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 // is the row of that ID holding an active CCLA for the CLA group, when there is one
 func (s service) ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error) {
 	comp, err := s.ResolveCompany(ctx, companyIDOrSFID)
-	if err != nil || claGroupID == "" || comp.CompanyID == companyIDOrSFID || comp.CompanyExternalID == "" {
+	if err != nil || claGroupID == "" || comp.CompanyID == companyIDOrSFID || comp.CompanyID == comp.CompanyExternalID || comp.CompanyExternalID == "" {
 		return comp, err
 	}
 	return s.repo.GetCompanyByExternalIDForCLAGroup(ctx, comp.CompanyExternalID, claGroupID)

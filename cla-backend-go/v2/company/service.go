@@ -1121,9 +1121,9 @@ func (s *service) GetCompanyProjectCLA(ctx context.Context, authUser *auth.User,
 	log.WithFields(f).Debugf("cla groups query finished - %d CLA Groups found", len(claGroupResponse.CLAGroups))
 
 	var siblings []*v1Models.Company
-	if (companyID == nil || *companyID == companySFID) && len(companyResponse.Companies) == 1 && companyResponse.Companies[0].CompanyID != companySFID {
+	if (companyID == nil || *companyID == companySFID) && len(companyResponse.Companies) == 1 && companyResponse.Companies[0].CompanyExternalID != "" && companyResponse.Companies[0].CompanyID != companyResponse.Companies[0].CompanyExternalID {
 		var siblingsErr error
-		siblings, siblingsErr = s.siblingCompanies(ctx, companySFID, companyResponse.Companies[0].CompanyID)
+		siblings, siblingsErr = s.siblingCompanies(ctx, companyResponse.Companies[0].CompanyExternalID, companyResponse.Companies[0].CompanyID)
 		if siblingsErr != nil {
 			return nil, siblingsErr
 		}

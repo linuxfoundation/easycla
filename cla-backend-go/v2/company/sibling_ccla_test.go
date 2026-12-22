@@ -12,6 +12,7 @@ import (
 	"github.com/LF-Engineering/lfx-kit/auth"
 	"github.com/go-openapi/strfmt"
 	"github.com/golang/mock/gomock"
+	"github.com/linuxfoundation/easycla/cla-backend-go/company"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
 	v1Models "github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	v1SignatureParams "github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/signatures"
@@ -19,6 +20,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups"
 	mock_pcg_repo "github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups/mocks"
 	mock_signature_repo "github.com/linuxfoundation/easycla/cla-backend-go/signatures/mocks"
+	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,6 +102,53 @@ func TestGetCompanyProjectCLACountsTheCCLAOfASiblingRow(t *testing.T) {
 			assert.Equal(t, virtualSFID, signed.CompanySfid)
 			assert.Equal(t, "Acme Labs", signed.CompanyName)
 			assert.Equal(t, "sig-"+siblingCompanyID, signed.SignatureID)
+		})
+	}
+}
+
+// A short Salesforce ID resolved to a company under its canonical id still gets an answer (lfx-self-serve#7484)
+func TestGetCompanyProjectCLAResolvesAShortSalesforceID(t *testing.T) {
+	const shortSFID = "0014100000Te0yq"
+	setupClaGroupsHTTP(t, map[string]string{
+		"proj-ok": `{"ID":"proj-ok","Name":"Project OK","ProjectType":"Project"}`,
+	})
+	mapping := &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cg-1", ProjectSFID: "proj-ok", FoundationSFID: "found-1"}
+	persisted := &v1Models.Company{CompanyID: virtualCompanyID, CompanyExternalID: virtualSFID, CompanyName: "Acme", SigningEntityName: "Acme"}
+
+	for _, tc := range []struct {
+		name         string
+		resolved     *v1Models.Company
+		wantRowsRead bool
+		wantEntityID string
+	}{
+		{name: "a virtual company has no other rows to read", resolved: company.VirtualCompany(virtualSFID, "Acme"), wantEntityID: virtualSFID},
+		{name: "a persisted row is read by its own Salesforce ID", resolved: persisted, wantRowsRead: true, wantEntityID: virtualCompanyID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			companyRepo := mock_company.NewMockIRepository(ctrl)
+			companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), shortSFID, false).Return(nil, &utils.CompanyNotFound{CompanySFID: shortSFID})
+			if tc.wantRowsRead {
+				companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), virtualSFID, true).Return([]*v1Models.Company{persisted}, nil)
+			}
+			v1Service := mock_company.NewMockIService(ctrl)
+			v1Service.EXPECT().ResolveCompany(gomock.Any(), shortSFID).Return(tc.resolved, nil)
+			pcgRepo := mock_pcg_repo.NewMockRepository(ctrl)
+			pcgRepo.EXPECT().GetClaGroupIDForProject(gomock.Any(), "proj-ok").Return(mapping, nil).AnyTimes()
+			pcgRepo.EXPECT().GetProjectsIdsForClaGroup(gomock.Any(), "cg-1").Return([]*projects_cla_groups.ProjectClaGroup{mapping}, nil).AnyTimes()
+			projectRepo := mock_project_repo.NewMockProjectRepository(ctrl)
+			projectRepo.EXPECT().GetCLAGroupByID(gomock.Any(), "cg-1", DontLoadRepoDetails).Return(&v1Models.ClaGroup{ProjectID: "cg-1", ProjectName: "CLA Group One", ProjectCCLAEnabled: true}, nil).AnyTimes()
+			sigRepo := mock_signature_repo.NewMockSignatureRepository(ctrl)
+			sigRepo.EXPECT().GetCompanySignatures(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(&v1Models.Signatures{Signatures: []*v1Models.Signature{}}, nil).AnyTimes()
+			svc := newVirtualCompanyService(t, ctrl, v1Service, companyRepo, sigRepo, projectRepo, pcgRepo)
+
+			result, err := svc.GetCompanyProjectCLA(context.Background(), &auth.User{UserName: "tester"}, shortSFID, "proj-ok", nil)
+
+			require.NoError(t, err)
+			require.Len(t, result.List, 1)
+			require.Len(t, result.List[0].UnsignedProjectList, 1)
+			assert.Equal(t, tc.wantEntityID, result.List[0].UnsignedProjectList[0].SigningEntityID)
 		})
 	}
 }

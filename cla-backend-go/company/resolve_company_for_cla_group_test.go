@@ -34,7 +34,8 @@ func TestResolveCompanyForCLAGroup(t *testing.T) {
 	lookupErr := errors.New("dynamodb unavailable")
 	notFound := func(id string) error { return &utils.CompanyNotFound{CompanyID: id} }
 
-	setupResolveHTTP(t, map[string]string{resolveSFID: `{"ID":"` + resolveSFID + `","Name":"Acme Corp"}`}, "")
+	org := `{"ID":"` + resolveSFID + `","Name":"Acme Corp"}`
+	setupResolveHTTP(t, map[string]string{resolveSFID: org, resolveShortSFID: org}, "")
 
 	for _, tc := range []struct {
 		name     string
@@ -73,6 +74,14 @@ func TestResolveCompanyForCLAGroup(t *testing.T) {
 			expect: func(repo *mock_company.MockIRepository) {
 				repo.EXPECT().GetCompany(gomock.Any(), resolveSFID).Return(nil, notFound(resolveSFID))
 				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), resolveSFID).Return(nil, notFound(resolveSFID))
+			},
+			want: company.VirtualCompany(resolveSFID, "Acme Corp"),
+		},
+		{
+			name: "a virtual company under the canonical id of a short Salesforce ID is returned as is", id: resolveShortSFID, claGroup: siblingCLAGroup,
+			expect: func(repo *mock_company.MockIRepository) {
+				repo.EXPECT().GetCompany(gomock.Any(), resolveShortSFID).Return(nil, notFound(resolveShortSFID))
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), gomock.Any()).Return(nil, notFound(resolveShortSFID)).AnyTimes()
 			},
 			want: company.VirtualCompany(resolveSFID, "Acme Corp"),
 		},
