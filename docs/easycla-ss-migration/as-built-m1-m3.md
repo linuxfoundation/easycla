@@ -1,29 +1,34 @@
 <!-- Copyright The Linux Foundation and each contributor to CommunityBridge.
 SPDX-License-Identifier: CC-BY-4.0 -->
 
-# EasyCLA Architecture — LFX Self Serve Migration (M1–M3)
+# EasyCLA as built — LFX Self Serve Migration (M1–M3)
 
-**Scope**: the **target architecture** of the EasyCLA → LFX Self Serve migration through **M3** — cross-component
+**As-built note, not the reviewed architecture document.** It describes the legacy EasyCLA backend as it runs
+after M3. M5 ([lfx-self-serve#7354](https://github.com/linuxfoundation/lfx-self-serve/issues/7354)) replaces
+that backend with a new LFX v2 service, whose architecture document will be `docs/architecture.md` in
+[linuxfoundation/lfx-easycla](https://github.com/linuxfoundation/lfx-easycla).
+
+**Scope**: the architecture **as built** of the EasyCLA → LFX Self Serve migration through **M3** — cross-component
 contracts, authorization, and external dependencies. Not EasyCLA's internal design: for that see
-[CLAUDE.md](CLAUDE.md) (layout, build) and [docs/MY_CLAS_API.md](docs/MY_CLAS_API.md) (endpoint reference).
+[CLAUDE.md](../../CLAUDE.md) (layout, build) and [docs/MY_CLAS_API.md](../MY_CLAS_API.md) (endpoint reference).
 
 **This is a roll-up.** The reviewed decision record is
-[architecture-proposal.md](docs/easycla-ss-migration/architecture-proposal.md) (P1–P10, reviewed 2026-07-20;
+[architecture-proposal.md](architecture-proposal.md) (P1–P10, reviewed 2026-07-20;
 P10 approved 2026-07-28) and
-[role-mapping-feasibility.md](docs/easycla-ss-migration/role-mapping-feasibility.md) (code-cited authorization
+[role-mapping-feasibility.md](role-mapping-feasibility.md) (code-cited authorization
 analysis). Where they disagree with this document on a design decision (P1–P10), **they are the record and this
 is stale**. For implementation status, rollout and flag state, this document is newer and wins.
 
-**Milestone status (2026-12-02).** M1–M3 serve production traffic. Each launched behind a LaunchDarkly flag; all
+**Milestone status (2026-12-22).** M1–M3 serve production traffic. Each launched behind a LaunchDarkly flag; all
 three flags were removed on 2026-11-06 ([lfx-self-serve#5231](https://github.com/linuxfoundation/lfx-self-serve/issues/5231)).
-M3 continues in two follow-on releases, M3.2 and M3.3. **M4 is in product design and M5 is not planned**
+M3 continues in two follow-on releases, M3.2 and M3.3. **M4 is in build and M5 is planned**
 ([below](#after-m3)).
 
 | # | Milestone | Status | Retires |
 |---|---|---|---|
-| [M1](specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Live in production** | — |
-| [M2](specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions; hands off to the Contributor Console | **Live in production** | — |
-| [M3](specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens, being renamed Company lens) | **Live in production** since 2026-10-19. M3.2 (create a company from the lens, [lfx-self-serve#3797](https://github.com/linuxfoundation/lfx-self-serve/issues/3797)) is live since 2026-11-18; M3.3 (import the remaining companies and stop linking to the Console, [lfx-self-serve#5633](https://github.com/linuxfoundation/lfx-self-serve/issues/5633)) is in progress | Corporate CLA Console **+ its GraphQL BFF**, after M3.3 ([lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264)) |
+| [M1](../../specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Live in production** | — |
+| [M2](../../specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions; hands off to the Contributor Console | **Live in production** | — |
+| [M3](../../specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens, being renamed Company lens) | **Live in production** since 2026-10-19. M3.2 (create a company from the lens, [lfx-self-serve#3797](https://github.com/linuxfoundation/lfx-self-serve/issues/3797)) is live since 2026-11-18; M3.3 (import the remaining companies and stop linking to the Console, [lfx-self-serve#5633](https://github.com/linuxfoundation/lfx-self-serve/issues/5633)) is in progress | Corporate CLA Console **+ its GraphQL BFF**, after M3.3 ([lfx-self-serve#6264](https://github.com/linuxfoundation/lfx-self-serve/issues/6264)) |
 
 ---
 
@@ -157,7 +162,7 @@ All integration goes through **one SS server-side `cla` module**, so an M5 re-pl
 to rework. Through **M1–M2** the only raw EasyCLA user ID reaching the browser is in `prepare-sign`'s
 `signUrl`, which embeds the user's UUID in the hand-off route. **M3 carries more**: its organization-list,
 manager-request and ECLA-invalidation responses expose `userID`/`user_id`
-([docs/M3_ORG_LENS_API.md](docs/M3_ORG_LENS_API.md)), which are internal EasyCLA user IDs, not LFX v1 IDs.
+([docs/M3_ORG_LENS_API.md](../M3_ORG_LENS_API.md)), which are internal EasyCLA user IDs, not LFX v1 IDs.
 The v1 ID is the separate `userExternalID`; only that one falls under
 [§v1-ID dependency](#v1-id-dependency-p9).
 
@@ -172,7 +177,7 @@ The v1 ID is the separate `userExternalID`; only that one falls under
 | `POST /v4/self-serve/prepare-sign` | M2 | verifies identity, creates the EasyCLA user record if missing, writes a one-day `active_signature:{userID}` session record, returns the Console hand-off `signUrl` |
 | `POST /v4/self-serve/request-corporate-signature` | M3 | initiates CCLA signing. Self-signing: 400 unless both `authority_acked` and `embargo_acked` are set. With `send_as_email` the named signatory signs by email instead: the acks are not required, but `cla_group_id`, `authority_name` and `authority_email` are |
 
-**M3's other routes are documented in [docs/M3_ORG_LENS_API.md](docs/M3_ORG_LENS_API.md):** the company
+**M3's other routes are documented in [docs/M3_ORG_LENS_API.md](../M3_ORG_LENS_API.md):** the company
 `cla-groups` read, `corporate-contributors`, the manager and acknowledgement write operations, and
 sanctioned-company write gating. The org lens also reuses the Corporate Console's existing v4 operations
 (Approved List CRUD, employee acknowledgements, CLA-manager add/remove/designee, signed-CLA and activity views).
@@ -258,15 +263,16 @@ Recorded because they constrain M3 design, not as a defect list:
 
 ## After M3
 
-**M4 — EasyCLA administration in the Project lens.** In product design since 2026-11: the direction is to move
-PCC's EasyCLA module into the Self Serve Project lens. No architecture is decided yet, and until it ships PCC's
-EasyCLA module remains the only place project admins configure EasyCLA.
-[Design option](specs/001-easycla-ss-integration-fable/04-milestone-project-lens-pcc-fable.md).
+**M4 — EasyCLA administration in the Project lens.** In build since 2026-12
+([lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700)): PCC's EasyCLA module moves
+into the Self Serve Project lens on the same ACS roles. Until it ships PCC's EasyCLA module remains the only place
+project admins configure EasyCLA.
+[Design option](../../specs/001-easycla-ss-integration-fable/04-milestone-project-lens-pcc-fable.md).
 
-**M5 — EasyCLA API as an LFX V2 Kubernetes service** (optionally DynamoDB → Postgres). Where Heimdall,
+**M5 — EasyCLA API as an LFX V2 Kubernetes service** (DynamoDB → Postgres). Where Heimdall,
 NATS-native integration, OpenFGA modeling of CLA objects, and retirement of the Lambda/API-GW stack (including
-the legacy `/v1`+`/v2` surface) would land. Separately gated.
-[Design option](specs/001-easycla-ss-integration-fable/05-milestone-k8s-v2-api-fable.md).
+the legacy `/v1`+`/v2` surface) land.
+[Design option](../../specs/001-easycla-ss-integration-fable/05-milestone-k8s-v2-api-fable.md).
 
-M5 is not committed scope and may never be implemented. Anything above described as "until M5" should
-be read as **indefinite**.
+M5 is planned ([lfx-self-serve#7354](https://github.com/linuxfoundation/lfx-self-serve/issues/7354), target end of
+March 2027). Its architecture is documented in the new service's repository, not here.

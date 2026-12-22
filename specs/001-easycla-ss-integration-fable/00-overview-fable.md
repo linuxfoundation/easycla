@@ -19,7 +19,7 @@ Five milestones, each independently shippable and reversible — **M1–M3 are t
 | M4 | EasyCLA admin in Project lens | **Not planned** (decision-gated) | PCC EasyCLA module | [04](04-milestone-project-lens-pcc-fable.md) |
 | M5 | API → Kubernetes V2 service (± Postgres) | **Not planned** (decision-gated) | Lambda/API GW deployment | [05](05-milestone-k8s-v2-api-fable.md) |
 
-**Program scope**: the program aims to complete **M1–M3**. **M4 and M5 are not planned yet** — they remain decision-gated design options and may never be implemented; the milestone docs for them are retained for reference, not as committed scope. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+**Program scope**: the program aims to complete **M1–M3**. **M4 and M5 are not planned yet** — they remain decision-gated design options and may never be implemented; the milestone docs for them are retained for reference, not as committed scope. The target architecture through M3 is summarized in [as-built-m1-m3.md](../../docs/easycla-ss-migration/as-built-m1-m3.md).
 
 ## 2. Current state (verified in code)
 
