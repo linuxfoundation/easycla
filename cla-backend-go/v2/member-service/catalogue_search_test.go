@@ -22,6 +22,7 @@ type fakeQueryService struct {
 	queries    []url.Values
 	status     int
 	body       string
+	respond    func(url.Values) string
 }
 
 func (f *fakeQueryService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +36,10 @@ func (f *fakeQueryService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.queries = append(f.queries, r.URL.Query())
 		if f.status != 0 {
 			w.WriteHeader(f.status)
+		}
+		if f.respond != nil {
+			f.write(w, f.respond(r.URL.Query()))
+			return
 		}
 		f.write(w, f.body)
 	default:
@@ -119,11 +124,54 @@ func TestFindB2BOrgsByDomain(t *testing.T) {
 	assert.Empty(t, orgs)
 	assert.Len(t, fake.queries, 6, "no website, no search")
 
-	fake.body = `{"resources":[{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","primary_domain":"acme.example"}}],"page_token":"next"}`
+	fake.body = `{"resources":[
+		{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","primary_domain":"acme.example"}},
+		{"type":"b2b_org","id":"b2b_org:0014100000Te02DAAR","data":{"uid":"0014100000Te02DAAR","name":"Acme Example","primary_domain":"acme.example"}}
+	],"page_token":null}`
 	orgs, more, err := client.FindB2BOrgsByDomain(context.Background(), "acme.example", 1)
 	require.NoError(t, err)
-	assert.True(t, more, "a cut search is reported")
+	assert.True(t, more, "more organizations of the domain than the limit")
 	assert.Len(t, orgs, 1)
+}
+
+func TestFindB2BOrgsByDomainFollowsTheSearchCursor(t *testing.T) {
+	const other = `{"type":"b2b_org","id":"b2b_org:0014100000Te02DAAR","data":{"uid":"0014100000Te02DAAR","name":"acme.example fans","primary_domain":"fans.example"}}`
+	const match = `{"type":"b2b_org","id":"b2b_org:0014100000Te0G7AAJ","data":{"uid":"0014100000Te0G7AAJ","name":"Acme Limited","primary_domain":"Acme.Example"}}`
+
+	t.Run("a full page of other matches does not hide the one organization of the domain", func(t *testing.T) {
+		fake := &fakeQueryService{respond: func(q url.Values) string {
+			switch q.Get("name") + "|" + q.Get("page_token") {
+			case "acme.example|":
+				return `{"resources":[` + other + `],"page_token":"p2"}`
+			case "acme.example|p2":
+				return `{"resources":[` + match + `],"page_token":null}`
+			}
+			return `{"resources":[]}`
+		}}
+		client := newQueryTestClient(t, fake)
+
+		orgs, more, err := client.FindB2BOrgsByDomain(context.Background(), "acme.example", 10)
+
+		require.NoError(t, err)
+		assert.False(t, more, "the search was read to its end")
+		require.Len(t, orgs, 1)
+		assert.Equal(t, "0014100000Te0G7AAJ", orgs[0].UID)
+		require.Len(t, fake.queries, 3)
+		assert.Equal(t, []string{"acme.example|", "acme.example|p2", "www.acme.example|"},
+			[]string{fake.queries[0].Get("name") + "|" + fake.queries[0].Get("page_token"), fake.queries[1].Get("name") + "|" + fake.queries[1].Get("page_token"), fake.queries[2].Get("name") + "|" + fake.queries[2].Get("page_token")})
+	})
+
+	t.Run("a search that does not end is reported as cut", func(t *testing.T) {
+		fake := &fakeQueryService{body: `{"resources":[` + match + `],"page_token":"next"}`}
+		client := newQueryTestClient(t, fake)
+
+		orgs, more, err := client.FindB2BOrgsByDomain(context.Background(), "acme.example", 10)
+
+		require.NoError(t, err)
+		assert.True(t, more)
+		assert.Len(t, orgs, 1)
+		assert.Len(t, fake.queries, 2*domainSearchPages)
+	})
 }
 
 func TestCatalogueSearchPageSizeIsCapped(t *testing.T) {

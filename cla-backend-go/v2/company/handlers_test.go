@@ -259,9 +259,13 @@ type byNameService struct {
 	Service
 	created *orgModels.Organization
 	rows    map[string]*models.Company
+	failFor string
 }
 
 func (s *byNameService) GetCompanyByName(_ context.Context, name string) (*models.Company, error) {
+	if s.failFor != "" && name == s.failFor {
+		return nil, errors.New("dynamodb unavailable")
+	}
 	if row := s.rows[name]; row != nil {
 		return row, nil
 	}
@@ -287,13 +291,14 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		{UID: "0014100000Te0002AAA", Name: "Twin Corp", Website: "https://two.twin.example"},
 	}
 	var rows map[string]*models.Company
+	var failFor string
 	var catalogueErr error
 	byName := func(t *testing.T, name string, more bool) (*httptest.ResponseRecorder, *byNameService, *lookupCatalogue) {
 		searcher := &lookupCatalogue{t: t, orgs: orgs, more: more, err: catalogueErr}
 		withCatalogueSearch(t, searcher)
 		setupCatalogueHTTP(t, 0)
 		api := operations.NewEasyclaAPI(nil)
-		service := &byNameService{rows: rows}
+		service := &byNameService{rows: rows, failFor: failFor}
 		Configure(api, service, nil, "")
 		require.NotNil(t, api.CompanyGetCompanyByNameHandler)
 		responder := api.CompanyGetCompanyByNameHandler.Handle(v2CompanyOps.GetCompanyByNameParams{
@@ -324,6 +329,15 @@ func TestGetCompanyByNameFallbackSearchesTheCatalogue(t *testing.T) {
 		assert.Equal(t, []string{"name:acme corp"}, searcher.calls)
 		assert.Nil(t, service.created)
 		assert.Contains(t, recorder.Body.String(), "existing-row")
+	})
+
+	t.Run("a failed lookup of the organization's own spelling: 500, nothing created", func(t *testing.T) {
+		failFor = "Acme Corp"
+		defer func() { failFor = "" }()
+		recorder, service, _ := byName(t, "acme corp", false)
+
+		assert.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+		assert.Nil(t, service.created)
 	})
 
 	t.Run("a catalogue that does not answer: 500 without the cause, nothing created", func(t *testing.T) {
