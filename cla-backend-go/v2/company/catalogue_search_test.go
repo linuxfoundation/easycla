@@ -30,6 +30,7 @@ type lookupCatalogue struct {
 	forbidden bool
 	orgs      []*memberService.B2BOrg
 	more      bool
+	err       error
 	calls     []string
 }
 
@@ -43,7 +44,7 @@ func (c *lookupCatalogue) SearchB2BOrgs(_ context.Context, name string, _ int) (
 		c.t.Errorf("the catalogue must not be searched, got name %q", name)
 	}
 	c.calls = append(c.calls, "name:"+name)
-	return c.orgs, c.more, nil
+	return c.orgs, c.more, c.err
 }
 
 func (c *lookupCatalogue) FindB2BOrgsByDomain(_ context.Context, website string, _ int) ([]*memberService.B2BOrg, bool, error) {
@@ -51,7 +52,7 @@ func (c *lookupCatalogue) FindB2BOrgsByDomain(_ context.Context, website string,
 		c.t.Errorf("the catalogue must not be searched, got website %q", website)
 	}
 	c.calls = append(c.calls, "website:"+website)
-	return c.orgs, false, nil
+	return c.orgs, false, c.err
 }
 
 func withCatalogueSearch(t *testing.T, searcher orgService.CatalogueSearcher) {
@@ -117,6 +118,17 @@ func TestGetCompanyLookupReadsTheCatalogue(t *testing.T) {
 			assert.Nil(t, lookup)
 		})
 	}
+
+	t.Run("a catalogue that does not answer is the unavailable error, without its cause", func(t *testing.T) {
+		withCatalogueSearch(t, &lookupCatalogue{t: t, err: errors.New("query-service: GET /query/resources returned 502: <html>upstream</html>")})
+		setupCatalogueHTTP(t, 0)
+
+		lookup, err := (&service{companyRepo: mock_company_repo.NewMockIRepository(gomock.NewController(t))}).GetCompanyLookup(context.Background(), "", "acme.example")
+
+		assert.ErrorIs(t, err, orgService.ErrCatalogueUnavailable)
+		assert.NotContains(t, err.Error(), "upstream")
+		assert.Nil(t, lookup)
+	})
 
 	t.Run("a website no organization has is not found", func(t *testing.T) {
 		searcher := &lookupCatalogue{t: t}

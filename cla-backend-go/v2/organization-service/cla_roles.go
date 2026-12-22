@@ -67,18 +67,13 @@ func (osc *Client) ListCLAOrgUserAdminScopes(ctx context.Context, orgID string) 
 	if !acsService.DirectCLARolesEnabled() {
 		return osc.ListOrgUserAdminScopes(ctx, orgID, nil)
 	}
-	grants, err := acsService.GetClient().ListOrgGrants(ctx, orgID)
+	usernames, err := acsService.GetClient().ListOrgRoleUsernames(ctx, orgID, utils.CompanyAdminRole)
 	if err != nil {
 		return nil, err
 	}
 	admins := &models.UserrolescopesList{Userroles: []*models.Userrolescopes{}}
-	listed := map[string]bool{}
-	for _, grant := range grants {
-		if grant.RoleName != utils.CompanyAdminRole || listed[grant.Username] {
-			continue
-		}
-		listed[grant.Username] = true
-		admins.Userroles = append(admins.Userroles, &models.Userrolescopes{Contact: &models.RolescopesContact{Username: grant.Username}})
+	for _, username := range usernames {
+		admins.Userroles = append(admins.Userroles, &models.Userrolescopes{Contact: &models.RolescopesContact{Username: username}})
 	}
 	return admins, nil
 }

@@ -243,6 +243,7 @@ func TestListCLAOrgUserAdminScopesReadsACSOnlyWhenDirect(t *testing.T) {
 				case r.URL.Path == claRoleACSScopesPath:
 					acsReads++
 					assert.Equal(t, orgID, r.URL.Query().Get("orgid"))
+					assert.Equal(t, "company-admin", r.URL.Query().Get("rolenames"), "ACS filters by the role")
 					return claRoleResponse(r, http.StatusOK, `{"userroles":{
 						"zoe":[{"role_name":"company-admin","role_id":"admin-role","scopes":[{"grant_id":"g1","object_type_name":"organization","object_id":"`+orgID+`"}]}],
 						"amy":[{"role_name":"cla-manager","role_id":"manager-role","scopes":[{"grant_id":"g2","object_type_name":"project|organization","object_id":"p1|`+orgID+`"}]},
