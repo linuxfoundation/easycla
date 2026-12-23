@@ -25,8 +25,17 @@ import (
 
 type fakeEventsService struct {
 	v1Events.Service
-	claGroupIDs  []string
-	companySFIDs []string
+	claGroupIDs       []string
+	companySFIDs      []string
+	claGroupEventsErr error
+}
+
+func (f *fakeEventsService) GetClaGroupEvents(claGroupID string, _ *string, _ *int64, _ bool, _ *string) (*v1Models.EventList, error) {
+	f.claGroupIDs = append(f.claGroupIDs, claGroupID)
+	if f.claGroupEventsErr != nil {
+		return nil, f.claGroupEventsErr
+	}
+	return &v1Models.EventList{Events: []*v1Models.Event{{EventID: "evt-1", EventType: "test"}}}, nil
 }
 
 func (f *fakeEventsService) GetCompanyClaGroupEvents(claGroupID string, companySFID string, _ *string, _ *int64, _ *string, _ bool) (*v1Models.EventList, error) {
@@ -101,6 +110,44 @@ func TestGetCompanyProjectEventsHandlerResolvesTheCompany(t *testing.T) {
 			assert.Equal(t, []string{"cla-group-1"}, service.claGroupIDs)
 			assert.Equal(t, []string{sfid}, service.companySFIDs, "events are keyed by the company SFID for rows and virtual companies alike")
 			assert.Contains(t, recorder.Body.String(), `"EventID":"evt-1"`)
+		})
+	}
+}
+
+func TestGetProjectEventsHandlerReportsReadFailures(t *testing.T) {
+	t.Setenv("DISABLE_LOCAL_PERMISSION_CHECKS", "true")
+	const projectSFID = "a092M00001IfPlSQAV"
+	user := &auth.User{UserName: "project-admin", Email: "admin@example.com"}
+
+	for _, tc := range []struct {
+		name           string
+		readErr        error
+		expectedStatus int
+	}{
+		{name: "events are returned", expectedStatus: http.StatusOK},
+		{name: "a failed read is an error, not an empty list", readErr: errors.New("query failed"), expectedStatus: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := operations.NewEasyclaAPI(nil)
+			service := &fakeEventsService{claGroupEventsErr: tc.readErr}
+			Configure(api, service, &fakeV1CompanyService{}, &fakeProjectClaGroupRepo{}, nil)
+			require.NotNil(t, api.EventsGetProjectEventsHandler)
+			reqID := "req-id-1"
+			recorder := httptest.NewRecorder()
+
+			api.EventsGetProjectEventsHandler.Handle(events.GetProjectEventsParams{
+				HTTPRequest: httptest.NewRequest(http.MethodGet, "/v4/events/project/"+projectSFID, nil),
+				XUSERNAME:   &user.UserName, XEMAIL: &user.Email, XREQUESTID: &reqID,
+				ProjectSFID: projectSFID,
+			}, user).WriteResponse(recorder, runtime.JSONProducer())
+
+			assert.Equal(t, tc.expectedStatus, recorder.Code, recorder.Body.String())
+			assert.Equal(t, []string{"cla-group-1"}, service.claGroupIDs)
+			if tc.readErr == nil {
+				assert.Contains(t, recorder.Body.String(), `"EventID":"evt-1"`)
+			} else {
+				assert.NotContains(t, recorder.Body.String(), "Events")
+			}
 		})
 	}
 }

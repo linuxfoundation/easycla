@@ -246,11 +246,9 @@ func Configure(api *operations.EasyclaAPI, service v1Events.Service, v1CompanySe
 			log.WithFields(f).Debugf("loading CLA Group %s events using ID: %s", pm.ClaGroupName, pm.ClaGroupID)
 			result, err := service.GetClaGroupEvents(pm.ClaGroupID, params.NextKey, params.PageSize, aws.BoolValue(params.ReturnAllEvents), params.SearchTerm)
 			if err != nil {
-				msg := fmt.Sprintf("problem loading events for CLA Group: %s with ID: %s error: %v", pm.ClaGroupName, pm.ClaGroupID, err.Error())
-				log.WithFields(f).Warn(msg)
-				return events.NewGetProjectEventsOK().WithPayload(&models.EventList{
-					Events: []*models.Event{},
-				})
+				msg := fmt.Sprintf("problem loading events for CLA Group: %s with ID: %s", pm.ClaGroupName, pm.ClaGroupID)
+				log.WithFields(f).WithError(err).Warn(msg)
+				return events.NewGetProjectEventsInternalServerError().WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, err))
 			}
 
 			// Return an empty list
