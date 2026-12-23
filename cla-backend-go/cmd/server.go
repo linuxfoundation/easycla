@@ -677,7 +677,7 @@ func server(localMode bool) http.Handler {
 		apiHandler = telemetry.WrapHTTPHandler(apiHandler)
 	}
 
-	return apiHandler
+	return cleanPathHandler(apiHandler)
 }
 
 // setupCORSHandler sets up the CORS logic and creates the middleware HTTP handler
