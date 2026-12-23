@@ -21,7 +21,7 @@ var (
 )
 
 const (
-	docraptorURL = "https://%s@docraptor.com/docs"
+	docraptorURL = "https://docraptor.com/docs"
 )
 
 // Client structure model
@@ -37,11 +37,9 @@ func NewDocraptorClient(key string, testMode bool) (Client, error) {
 		return Client{}, errInvalidKey
 	}
 
-	url := fmt.Sprintf(docraptorURL, key)
-
 	return Client{
 		apiKey:   key,
-		url:      url,
+		url:      docraptorURL,
 		testMode: testMode,
 	}, nil
 }
@@ -69,7 +67,15 @@ func (dc Client) CreatePDF(html string, claType string) (io.ReadCloser, error) {
 	}
 
 	log.WithFields(f).Debug("Generating PDF using docraptor...")
-	resp, err := http.Post(dc.url, "application/json", bytes.NewBuffer(documentBytes))
+	req, err := http.NewRequest(http.MethodPost, dc.url, bytes.NewBuffer(documentBytes))
+	if err != nil {
+		log.WithFields(f).WithError(err).Warn("unable to create docraptor request")
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// The API key is sent as the basic auth username, never as part of the URL, so it cannot leak via errors or logs
+	req.SetBasicAuth(dc.apiKey, "")
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("problem with API call to docraptor url: %s", dc.url)
 		return nil, err
