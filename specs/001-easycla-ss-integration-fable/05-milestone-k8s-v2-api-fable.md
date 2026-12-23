@@ -152,7 +152,7 @@ Moving project rights from ACS roles to Self Serve roles changes who has access.
 | 6 | Project flow | CLA Groups, templates, repositories, signatures, activity log, and the CLA Maintainer role |
 | 7 | Background work | An outbox and NATS replace the six stream Lambdas; CronJobs replace the four scheduled Lambdas; e-mail goes through the platform e-mail service |
 | 8 | Callers | Self Serve server module with the contributor signing pages, Auth0 action, GitHub App and GitLab hook addresses |
-| 9 | Platform services | Projects come from the v2 Project Service and users from the auth service, so the v1 Project Service and the v1 User Service are no longer called. This also ends the temporary trust rule P10 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md). New routes use v2 ids (project, `b2b_org`); Salesforce ids and EasyCLA's own company id are kept only to map the import |
+| 9 | Platform services | Projects come from the v2 Project Service, users from the auth service and organizations from member-service, so no v1 service is called: not the Project Service, the User Service or the Organization Service ([lfx-self-serve#4993](https://github.com/linuxfoundation/lfx-self-serve/issues/4993)). This also ends the temporary trust rule P10 in the [architecture proposal](../../docs/easycla-ss-migration/architecture-proposal.md). New routes use v2 ids (project, `b2b_org`); Salesforce ids and EasyCLA's own company id are kept only to map the import |
 | 10 | Switch and clean-up | Rehearsals, production run, switch, forwarding from the old addresses, removal of the old stacks |
 
 Not in M5:
@@ -160,7 +160,7 @@ Not in M5:
 - New features or changed rules, except the two named in the goal, and where a role cannot be mapped one to one.
 - A redesign of the signing steps.
 - Changes to other Self Serve screens.
-- Leaving the v1 Organization Service. That stays its own work ([lfx-self-serve#4993](https://github.com/linuxfoundation/lfx-self-serve/issues/4993)). The new service reads organizations through member-service from the start, which today's code can already do behind a switch, and calls the v1 Organization Service only for what member-service cannot do yet.
+- Removing the v1 Organization Service calls from today's backend. That clean-up is on hold ([lfx-self-serve#6695](https://github.com/linuxfoundation/lfx-self-serve/issues/6695)): the new service never calls the Organization Service, so the dependency ends with the switch. What member-service cannot do yet is listed in phase 0 ([lfx-self-serve#7648](https://github.com/linuxfoundation/lfx-self-serve/issues/7648)).
 
 ## Phases
 
