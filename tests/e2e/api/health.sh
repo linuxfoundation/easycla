@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright The Linux Foundation and each contributor to CommunityBridge.
 # SPDX-License-Identifier: MIT
-# Build under test: v4/v3 health, legacy health + X-EasyCLA-Backend header, legacy alias redirect.
+# Build under test: v4/v3 health, dot-segment paths, legacy health + X-EasyCLA-Backend header, legacy alias redirect.
 set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/common.sh"
 
@@ -13,6 +13,13 @@ else
   e2e_result HEALTH-V4 FAIL "v4 /ops/health -> $code"
 fi
 e2e_check HEALTH-V3 anon "200|401" GET "$API_V4/v3/ops/health"
+
+for t in "V4 $API_V4/v4/ops/health/../health" "V3 $LEGACY_API/v3/ops/health/../health"; do
+  set -- $t
+  code=$(curl -s --max-time 30 --path-as-is -o /dev/null -w '%{http_code}' "$2")
+  if [ "$code" = 400 ]; then e2e_result "HEALTH-$1-DOT-SEGMENT" PASS "${2#*://*/} -> 400"
+  else e2e_result "HEALTH-$1-DOT-SEGMENT" FAIL "${2#*://*/} -> $code (expected 400)"; fi
+done
 
 hdr="$E2E_EVIDENCE_DIR/legacy-health.headers"
 code=$(curl -s --max-time 30 -D "$hdr" -o "$E2E_EVIDENCE_DIR/legacy-health.json" -w '%{http_code}' "$LEGACY_API/v2/health")
