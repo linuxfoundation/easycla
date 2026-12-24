@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testRequestID = "req-id-1"
+
 type fakeEventsService struct {
 	v1Events.Service
 	claGroupIDs       []string
@@ -93,7 +95,7 @@ func TestGetCompanyProjectEventsHandlerResolvesTheCompany(t *testing.T) {
 			service := &fakeEventsService{}
 			Configure(api, service, &fakeV1CompanyService{company: tc.company, err: tc.companyErr}, &fakeProjectClaGroupRepo{}, nil)
 			require.NotNil(t, api.EventsGetCompanyProjectEventsHandler)
-			username, email, reqID := tc.authUser.UserName, tc.authUser.Email, "req-id-1"
+			username, email, reqID := tc.authUser.UserName, tc.authUser.Email, testRequestID
 			recorder := httptest.NewRecorder()
 
 			api.EventsGetCompanyProjectEventsHandler.Handle(events.GetCompanyProjectEventsParams{
@@ -117,6 +119,7 @@ func TestGetCompanyProjectEventsHandlerResolvesTheCompany(t *testing.T) {
 func TestGetProjectEventsHandlerReportsReadFailures(t *testing.T) {
 	t.Setenv("DISABLE_LOCAL_PERMISSION_CHECKS", "true")
 	const projectSFID = "a092M00001IfPlSQAV"
+	const rawReadError = "ResourceNotFoundException: table cla-test-events index claGroupID-index"
 	user := &auth.User{UserName: "project-admin", Email: "admin@example.com"}
 
 	for _, tc := range []struct {
@@ -125,14 +128,14 @@ func TestGetProjectEventsHandlerReportsReadFailures(t *testing.T) {
 		expectedStatus int
 	}{
 		{name: "events are returned", expectedStatus: http.StatusOK},
-		{name: "a failed read is an error, not an empty list", readErr: errors.New("query failed"), expectedStatus: http.StatusInternalServerError},
+		{name: "a failed read is an error, not an empty list", readErr: errors.New(rawReadError), expectedStatus: http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := operations.NewEasyclaAPI(nil)
 			service := &fakeEventsService{claGroupEventsErr: tc.readErr}
 			Configure(api, service, &fakeV1CompanyService{}, &fakeProjectClaGroupRepo{}, nil)
 			require.NotNil(t, api.EventsGetProjectEventsHandler)
-			reqID := "req-id-1"
+			reqID := testRequestID
 			recorder := httptest.NewRecorder()
 
 			api.EventsGetProjectEventsHandler.Handle(events.GetProjectEventsParams{
@@ -147,6 +150,7 @@ func TestGetProjectEventsHandlerReportsReadFailures(t *testing.T) {
 				assert.Contains(t, recorder.Body.String(), `"EventID":"evt-1"`)
 			} else {
 				assert.NotContains(t, recorder.Body.String(), "Events")
+				assert.NotContains(t, recorder.Body.String(), rawReadError, "the read error is logged, never returned to the caller")
 			}
 		})
 	}

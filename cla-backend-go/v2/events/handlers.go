@@ -248,7 +248,7 @@ func Configure(api *operations.EasyclaAPI, service v1Events.Service, v1CompanySe
 			if err != nil {
 				msg := fmt.Sprintf("problem loading events for CLA Group: %s with ID: %s", pm.ClaGroupName, pm.ClaGroupID)
 				log.WithFields(f).WithError(err).Warn(msg)
-				return events.NewGetProjectEventsInternalServerError().WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, err))
+				return events.NewGetProjectEventsInternalServerError().WithPayload(utils.ErrorResponseInternalServerError(reqID, msg))
 			}
 
 			// Return an empty list
