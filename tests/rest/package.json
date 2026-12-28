@@ -23,7 +23,7 @@
     "semver": "^7.6.3",
     "async": "^3.2.6",
     "ansi-regex": "^6.1.0",
-    "node-forge": "^1.4.4",
+    "node-forge": "^1.5.0",
     "jose": "^5.0.0",
     "fast-uri": "^3.1.7",
     "flatted": "^3.4.2"
@@ -43,7 +43,7 @@
     "semver": "^7.6.3",
     "async": "^3.2.6",
     "ansi-regex": "^6.1.0",
-    "node-forge": "^1.4.4",
+    "node-forge": "^1.5.0",
     "jose": "^5.0.0",
     "fast-uri": "^3.1.7",
     "flatted": "^3.4.2"
