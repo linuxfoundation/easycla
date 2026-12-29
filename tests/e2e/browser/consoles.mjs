@@ -120,10 +120,11 @@ for (const who of [ID1, ID2]) {
     // ---- PCC ----
     if (!PCC) skip(`${P}-PCC-LANDING`, 'PCC_URL not configured');
     else {
-      await go(page, `${PCC}/`, 4000);
+      const pccHow = await e2e.login(page, who, `${PCC}/`);
+      await settle(page, 4000);
       await e2e.shot(page, `${who}-pcc-landing`);
       const text = await e2e.bodyText(page);
-      check(`${P}-PCC-LANDING`, !e2e.isAuth0Host(new URL(page.url()).hostname) && !/something went wrong|unexpected error/i.test(text), `url=${page.url().slice(0, 100)} text=${text.slice(0, 120)}`);
+      check(`${P}-PCC-LANDING`, !e2e.isAuth0Host(new URL(page.url()).hostname) && !/something went wrong|unexpected error/i.test(text), `login ${pccHow}; url=${page.url().slice(0, 100)} text=${text.slice(0, 120)}`);
       if (cfg('PROJECT_SFID')) {
         await go(page, `${PCC}/project/${cfg('PROJECT_SFID')}/cla`, 6000);
         await e2e.shot(page, `${who}-pcc-project-cla`);

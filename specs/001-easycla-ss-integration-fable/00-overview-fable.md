@@ -9,17 +9,17 @@
 
 EasyCLA today spans four UIs (Contributor Console, Corporate CLA Console, PCC EasyCLA module, plus the landing page) and a backend running as AWS Lambdas behind API Gateway / lfx-gateway. The program migrates EasyCLA user-facing functionality into **LFX Self Serve (LFX One)** under its Me / Organization / Project lenses — the one deliberate exception is emailed CCLA signatory signing, which stays an external, LF SSO-independent DocuSign path through M3 (see §5) — and — as a separately gated decision — re-platforms the EasyCLA API as an LFX V2 Kubernetes service, optionally replacing DynamoDB with Postgres. The Corporate CLA Console (with its BFF) and the PCC EasyCLA module are retired by their milestones; **Contributor Console and `easycla-landing-page` retirement is no longer scheduled** — M2 shipped as a hand-off *to* the Console (the retire-Console framing was dropped as too disruptive, epic [lfx-self-serve#1229](https://github.com/linuxfoundation/lfx-self-serve/issues/1229)), so their retirement is deferred to a future product decision.
 
-Five milestones, each independently shippable and reversible — **M1–M3 are the planned program; M4 and M5 are not planned yet**:
+Five milestones, each independently shippable and reversible — **M1–M4 are the planned program; M5 is not planned yet**:
 
 | # | Milestone | Status | Retires | Doc |
 |---|-----------|--------|---------|-----|
 | M1 | Read-only "My CLAs" in Me lens | **Implemented** (dark-launched) | nothing | [01](01-milestone-read-only-me-lens-fable.md) |
 | M2 | Sign-CLA entry + My CLAs actions in SS, hands off to Contributor Console (merges former M2+M3; ICLA and ECLA both via the Console decision screen) | **Implemented** (dark-launched) | nothing | [02](02-milestone-sign-cla-fable.md) |
 | M3 | CCLA management in Organization lens | **In progress** | Corporate CLA Console + its BFF | [03](03-milestone-ccla-org-lens-fable.md) |
-| M4 | EasyCLA admin in Project lens | **Not planned** (decision-gated) | PCC EasyCLA module | [04](04-milestone-project-lens-pcc-fable.md) |
+| M4 | EasyCLA admin in Project lens | **Planned** (2026-12-04, epic [lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700)) | PCC EasyCLA module | [04](04-milestone-project-lens-pcc-fable.md) |
 | M5 | API → Kubernetes V2 service (± Postgres) | **Not planned** (decision-gated) | Lambda/API GW deployment | [05](05-milestone-k8s-v2-api-fable.md) |
 
-**Program scope**: the program aims to complete **M1–M3**. **M4 and M5 are not planned yet** — they remain decision-gated design options and may never be implemented; the milestone docs for them are retained for reference, not as committed scope. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+**Program scope**: the program aims to complete **M1–M4** (M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains a decision-gated design option and may never be implemented; its milestone doc is retained for reference, not as committed scope. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 ## 2. Current state (verified in code)
 
@@ -116,6 +116,6 @@ Beyond the five milestones as described, the program must also account for:
 
 ## 6. Sequencing rationale & effort signal
 
-M1 (S, **shipped**) → M2 (M, **shipped**; single proactive-picker/hand-off flow, no per-platform split — revised 2026-08-04) → M3 (XL) → M4 (L, decision-gated) → M5 (XL, or XXL with Postgres; decision-gated). M1–M2 built the contributor path; M4 is parallelizable after M3's role-bridging pattern exists; M5 is gated on a separate go/no-go with the with/without-database analysis in doc 05.
+M1 (S, **shipped**) → M2 (M, **shipped**; single proactive-picker/hand-off flow, no per-platform split — revised 2026-08-04) → M3 (XL) → M4 (L, planned 2026-12-04) → M5 (XL, or XXL with Postgres; decision-gated). M1–M2 built the contributor path; M4 is parallelizable after M3's role-bridging pattern exists; M5 is gated on a separate go/no-go with the with/without-database analysis in doc 05.
 
 Former open decisions Q1–Q3 are resolved in [spec.md](spec.md): contributor login is already mandatory in the console (no anonymous path needed); all three git platforms were in scope via per-platform sub-milestones — as implemented, M2 ships GitHub and Gerrit sign entry, with GitLab-only groups blocked pending a GitLab identity-verification story; and sequencing is UI-first with M5 separately gated (the hybrid-strangler variant — an early CLA read/query V2 service — is the noted alternative if M5 is committed early).
