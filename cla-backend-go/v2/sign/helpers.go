@@ -73,7 +73,7 @@ func (s service) updateChangeRequest(ctx context.Context, installationID, reposi
 		withCoAuthors = github.IsCoAuthorsEnabledForRepo(ghOrg.EnableCoAuthors, gitHubRepoName)
 	}
 	log.WithFields(f).Debugf("fetching commit authors for PR: %d using repository owner: %s, repo: %s", pullRequestID, gitHubOrgName, gitHubRepoName)
-	authors, anyMissing, authorsErr := github.GetPullRequestCommitAuthors(ctx, s.userService, installationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
+	authors, anyMissing, headSHA, authorsErr := github.GetPullRequestCommitAuthorsAtHead(ctx, s.userService, installationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
 	if authorsErr != nil {
 		log.WithFields(f).WithError(authorsErr).Warnf("unable to get commit authors for %s/%s for PR: %d", gitHubOrgName, gitHubRepoName, pullRequestID)
 		return authorsErr
@@ -86,7 +86,7 @@ func (s service) updateChangeRequest(ctx context.Context, installationID, reposi
 
 	signed, unsigned := github.GetCommitAuthorsSignedStatuses(ctx, s.userService, s.hasUserSigned, projectID, authors)
 
-	log.WithFields(f).Debugf("commit authors status => signed: %+v and missing: %+v", signed, unsigned)
+	log.WithFields(f).Debugf("commit authors status => signed: %d and missing: %d", len(signed), len(unsigned))
 	if ghOrg != nil {
 		var allowlisted []*github.UserCommitSummary
 		unsigned, allowlisted = github.SkipAllowlistedBots(s.eventsService, ghOrg, gitHubRepoName, projectID, unsigned)
@@ -94,13 +94,13 @@ func (s service) updateChangeRequest(ctx context.Context, installationID, reposi
 			log.WithFields(f).Debugf("adding %d allowlisted actors to signed list", len(allowlisted))
 			signed = append(signed, allowlisted...)
 		}
-		log.WithFields(f).Debugf("commit authors status after allowlisting bots => signed: %+v, missing: %+v, allowlisted: %+v", signed, unsigned, allowlisted)
+		log.WithFields(f).Debugf("commit authors status after allowlisting bots => signed: %d, missing: %d, allowlisted: %d", len(signed), len(unsigned), len(allowlisted))
 	}
 	signed = github.DedupAndSortCommitSummaries(signed)
 	unsigned = github.DedupAndSortCommitSummaries(unsigned)
 
 	// update pull request
-	updateErr := github.UpdatePullRequest(ctx, installationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.ClaV1ApiURL, s.claLandingPage, s.claLogoURL)
+	updateErr := github.UpdatePullRequestAtHead(ctx, installationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.ClaV1ApiURL, s.claLandingPage, s.claLogoURL, headSHA)
 	if updateErr != nil {
 		log.WithFields(f).Debugf("unable to update PR: %d", pullRequestID)
 		return updateErr
@@ -118,7 +118,7 @@ func (s service) hasUserSigned(ctx context.Context, user *models.User, projectID
 	f := logrus.Fields{
 		"functionName": "v2.sign.helpers.hasUserSigned",
 		"projectID":    projectID,
-		"user":         user,
+		"userID":       user.UserID,
 	}
 	var hasSigned bool
 	var companyAffiliation bool
@@ -135,10 +135,10 @@ func (s service) hasUserSigned(ctx context.Context, user *models.User, projectID
 	}
 	if signature != nil {
 		hasSigned = true
-		log.WithFields(f).Debugf("ICLA signature check passed for user: %+v on project : %s", user, projectID)
+		log.WithFields(f).Debugf("ICLA signature check passed for user: %s on project : %s", user.UserID, projectID)
 		return &hasSigned, &companyAffiliation, nil // ICLA passes, no company affiliation
 	} else {
-		log.WithFields(f).Debugf("ICLA signature check failed for user: %+v on project: %s - ICLA not signed", user, projectID)
+		log.WithFields(f).Debugf("ICLA signature check failed for user: %s on project: %s - ICLA not signed", user.UserID, projectID)
 	}
 
 	// Check for Employee Acknowledgment ECLA

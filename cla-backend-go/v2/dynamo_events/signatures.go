@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/signatures"
+	"github.com/linuxfoundation/easycla/cla-backend-go/projects_cla_groups"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	acs_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/acs-service"
 	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
@@ -31,6 +33,9 @@ const (
 	AddCLAManager     = "add"
 	DeleteCLAManager  = "delete"
 )
+
+// companySignaturesPageSize is above the number of CCLAs any one company holds
+const companySignaturesPageSize = 10000
 
 // ErrNoExternalID when company does not have externalID
 var ErrNoExternalID = errors.New("company External ID does not exist")
@@ -232,7 +237,7 @@ func (s *service) SignatureSignedEvent(event events.DynamoDBEventRecord) error {
 			} else {
 				for _, projectCLAGroup := range projectCLAGroups {
 					pcg := projectCLAGroup // make a copy of the loop variable to use in the closure, avoids the loopclosure: loop variable projectCLAGroup captured by func literal lint error
-					eg.Go(func() error {
+					eg.Go(contained(f, "remove CLA manager designee role", func() error {
 						// Remove any roles that were previously assigned for cla-manager-designee
 						log.WithFields(f).Debugf("removing existing %s role for project: '%s' (%s) and company: '%s' (%s)",
 							utils.CLADesigneeRole, pcg.ProjectName, pcg.ProjectSFID, companyModel.CompanyName, companyModel.CompanyExternalID)
@@ -244,7 +249,7 @@ func (s *service) SignatureSignedEvent(event events.DynamoDBEventRecord) error {
 						}
 
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debug("waiting for role assignment and cleanup...")
@@ -491,7 +496,7 @@ func deleteFoundationCLAManager(ctx context.Context, f logrus.Fields, orgSFID, f
 		log.WithFields(f).WithError(scopeErr).Warnf("failed to get scopeID for foundation: %s , organization: %s, manager: %s and role: %s ", foundationSFID, orgSFID, mgr, utils.CLAManagerRole)
 		return scopeErr
 	}
-	deleteErr := organization_service.GetClient().DeleteOrgUserRoleOrgScopeProjectOrg(ctx, orgSFID, roleID, scopeID, &mgr, email)
+	deleteErr := organization_service.GetClient().DeleteCLAUserRoleScope(ctx, orgSFID, roleID, scopeID, &mgr, email)
 	if deleteErr != nil {
 		log.WithFields(f).WithError(deleteErr).Warnf("Failed to remove CLA Manager from user: %s ", mgr)
 		return deleteErr
@@ -499,8 +504,60 @@ func deleteFoundationCLAManager(ctx context.Context, f logrus.Fields, orgSFID, f
 	return nil
 }
 
+// projectMappings returns the project mappings of a CLA Group; a CLA Group without one is an error
+func (s *service) projectMappings(ctx context.Context, claGroupID string) ([]*projects_cla_groups.ProjectClaGroup, error) {
+	mappings, err := s.projectsClaGroupRepo.GetProjectsIdsForClaGroup(ctx, claGroupID)
+	if err != nil {
+		return nil, err
+	}
+	if len(mappings) == 0 {
+		return nil, fmt.Errorf("no project mapping for CLA Group: %s", claGroupID)
+	}
+	return mappings, nil
+}
+
+// keepsCLAManagerScope reports whether mgr still manages another signed CCLA of the Account that shares the cla-manager
+// scope of this signature: any CLA Group of the foundation when it signs at foundation level, else the same CLA Group
+func (s *service) keepsCLAManagerScope(ctx context.Context, companySFID string, signature Signature, foundationSFID string, signedAtFoundation bool, mgr string) (bool, error) {
+	claGroupIDs := utils.NewStringSet()
+	claGroupIDs.Add(signature.SignatureProjectID)
+	if signedAtFoundation {
+		mappings, err := s.projectsClaGroupRepo.GetProjectsIdsForFoundation(ctx, foundationSFID)
+		if err != nil {
+			return false, err
+		}
+		for _, mapping := range mappings {
+			claGroupIDs.Add(mapping.ClaGroupID)
+		}
+	}
+	companies, err := s.companyRepo.GetCompaniesByExternalID(ctx, companySFID, true)
+	if err != nil {
+		return false, err
+	}
+	cclaType := utils.SignatureTypeCCLA
+	for _, companyModel := range companies {
+		cclas, err := s.signatureRepo.GetCompanySignatures(ctx, signatures.GetCompanySignaturesParams{CompanyID: companyModel.CompanyID, CompanyName: &companyModel.CompanyName, SignatureType: &cclaType}, companySignaturesPageSize, false)
+		if err != nil {
+			return false, err
+		}
+		for _, ccla := range cclas.Signatures {
+			if ccla.SignatureID == signature.SignatureID || !claGroupIDs.Include(ccla.ProjectID) {
+				continue
+			}
+			stored, err := s.signatureRepo.GetItemSignatureConsistent(ctx, ccla.SignatureID)
+			if err != nil {
+				return false, err
+			}
+			if stored != nil && stored.SignatureSigned && stored.SignatureApproved && utils.StringInSlice(mgr, stored.SignatureACL) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // helper function that assigns acl permissions(v2 specific)
-func (s *service) updateCLAManagerPermissions(signature Signature, managers []string, action string) error {
+func (s *service) updateCLAManagerPermissions(signature Signature, managers []string, action string) error { // nolint: gocyclo
 	ctx := utils.NewContext()
 	f := logrus.Fields{
 		"functionName":  "updateCLAManagerPermissions",
@@ -531,13 +588,13 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 		return ErrNoExternalID
 	}
 
-	org, orgErr := orgClient.GetOrganization(ctx, companyModel.CompanyExternalID)
+	org, orgErr := orgClient.GetOrganizationForCLA(ctx, companyModel.CompanyExternalID, companyModel.CompanyName)
 	if orgErr != nil {
 		log.WithFields(f).WithError(orgErr).Warnf("failed to get organisation for ID: %s ", companyModel.CompanyExternalID)
 		return orgErr
 	}
 
-	projectCLAGroups, pcgErr := s.projectsClaGroupRepo.GetProjectsIdsForClaGroup(ctx, signature.SignatureProjectID)
+	projectCLAGroups, pcgErr := s.projectMappings(ctx, signature.SignatureProjectID)
 	if pcgErr != nil {
 		log.WithFields(f).WithError(pcgErr).Warnf("unable to get project mappings for claGroupID: %s ", signature.SignatureProjectID)
 		return pcgErr
@@ -574,11 +631,21 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 		if userErr != nil {
 			return userErr
 		}
+		if action == DeleteCLAManager {
+			keep, keepErr := s.keepsCLAManagerScope(ctx, companyModel.CompanyExternalID, signature, foundationSFID, signedAtFoundation, mgr)
+			if keepErr != nil {
+				log.WithFields(f).WithError(keepErr).Warnf("unable to check the other CCLAs of organization: %s - revoking the %s role of manager: %s", org.ID, utils.CLAManagerRole, mgr)
+			}
+			if keep {
+				log.WithFields(f).Infof("user: %s still manages another CCLA with the same scope - keeping the %s role", mgr, utils.CLAManagerRole)
+				continue
+			}
+		}
 		if signedAtFoundation {
 			if action == AddCLAManager {
 				log.WithFields(f).Debugf("Adding CLA Manager permissions...")
 
-				hasScope, scopeErr := orgClient.IsUserHaveRoleScope(ctx, utils.CLAManagerRole, lfUser.ID, org.ID, foundationSFID)
+				hasScope, scopeErr := orgClient.IsCLAUserHaveRoleScope(ctx, utils.CLAManagerRole, lfUser.ID, lfUser.Username, org.ID, foundationSFID)
 				if scopeErr != nil {
 					log.WithFields(f).WithError(scopeErr).Warnf("Failed to get scope for role: %s , user:%s , foundation: %s and org: %s ", utils.CLAManagerRole, lfUser.ID, foundationSFID, org.ID)
 					return scopeErr
@@ -587,7 +654,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 					log.WithFields(f).Warnf("User: %s already has scope ", mgr)
 					continue
 				}
-				createErr := orgClient.CreateOrgUserRoleOrgScopeProjectOrg(ctx, *email, foundationSFID, org.ID, roleID)
+				createErr := orgClient.CreateCLAUserRoleScope(ctx, *email, lfUser.Username, foundationSFID, org.ID, roleID)
 				if createErr != nil {
 					log.WithFields(f).WithError(createErr).Warnf("failed to create CLA Manager role for user: %s ", *email)
 					return createErr
@@ -607,9 +674,9 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 				for _, projectSfid := range projectSFIDList.List() {
 					// ensure that following goroutine gets a copy of projectSFID
 					projectSFID := projectSfid
-					eg.Go(func() error {
+					eg.Go(contained(f, "add CLA manager role", func() error {
 						log.WithFields(f).Debugf("Adding CLA Manager role...")
-						err := orgClient.CreateOrgUserRoleOrgScopeProjectOrg(ctx, *email, projectSFID, org.ID, roleID)
+						err := orgClient.CreateCLAUserRoleScope(ctx, *email, lfUser.Username, projectSFID, org.ID, roleID)
 						if err != nil {
 							msg := fmt.Sprintf("unable to add %s scope for project: %s, company: %s using roleID: %s for user email: %s error = %s",
 								utils.CLAManagerRole, projectSFID, org.ID, roleID, *email, err)
@@ -617,7 +684,7 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 							return err
 						}
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debugf("waiting for create role assignment to complete for %d projects...", len(projectSFIDList.List()))
@@ -637,20 +704,20 @@ func (s *service) updateCLAManagerPermissions(signature Signature, managers []st
 				for _, projectSfid := range projectSFIDList.List() {
 					// ensure that following goroutine gets a copy of projectSFID
 					projectSFID := projectSfid
-					eg.Go(func() error {
+					eg.Go(contained(f, "remove CLA manager role", func() error {
 						scopeID, scopeErr := acs_service.GrantIDFor(grants, projectSFID+"|"+org.ID, utils.CLAManagerRole, mgr)
 						if scopeErr != nil {
 							log.WithFields(f).Warn(scopeErr)
 							return scopeErr
 						}
 						log.WithFields(f).Debugf("Removing CLA Manager role...")
-						deleteErr := orgClient.DeleteOrgUserRoleOrgScopeProjectOrg(ctx, org.ID, roleID, scopeID, &mgr, email)
+						deleteErr := orgClient.DeleteCLAUserRoleScope(ctx, org.ID, roleID, scopeID, &mgr, email)
 						if deleteErr != nil {
 							log.WithFields(f).Warn(deleteErr)
 							return deleteErr
 						}
 						return nil
-					})
+					}))
 				}
 				// Wait for the go routines to finish
 				log.WithFields(f).Debugf("waiting for delete role assignment to complete for %d projects...", len(projectSFIDList.List()))

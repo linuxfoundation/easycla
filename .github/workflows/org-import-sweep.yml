@@ -133,7 +133,7 @@ jobs:
       - name: Setup go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.26'
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -254,7 +254,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: org-import-out-${{ matrix.stage }}-${{ github.run_id }}
-          path: cla-backend-go/org-import-out
+          path: |
+            cla-backend-go/org-import-out
+            !cla-backend-go/org-import-out/dropped_grants.csv
           if-no-files-found: ignore
           retention-days: 90
 

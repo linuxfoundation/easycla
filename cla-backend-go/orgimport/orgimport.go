@@ -65,6 +65,12 @@ const (
 	ReasonNotEligible       = "not_eligible"
 	ReasonSFIDAliasForms    = "sfid_alias_forms"
 	ReasonTargetFormsDiffer = "target_forms_differ"
+	ReasonTargetNotLive     = "target_not_live"
+	ReasonNotImported       = "not_imported"
+	ReasonSkipConflict      = "skip_conflict"
+	ReasonMoveChain         = "move_chain"
+	ReasonMissingWebsite    = "missing_website"
+	ReasonApexError         = "apex_error"
 
 	orgStatusErr = "err"
 )
@@ -107,6 +113,11 @@ type ECLACounter interface {
 	CountECLAs(ctx context.Context, companyID string) (int, error)
 }
 
+// ECLADater is an ECLACounter that also reports the day (YYYY-MM-DD) of the newest signed employee acknowledgement of a company ("" when none).
+type ECLADater interface {
+	LatestECLA(ctx context.Context, companyID string) (string, error)
+}
+
 // EventRekeyer re-keys company-scoped events (events.RekeyRepository satisfies it).
 type EventRekeyer interface {
 	ListEventIDsByCompanySFID(ctx context.Context, companySFID string) ([]string, error)
@@ -145,12 +156,13 @@ type OrgLookup interface {
 	LookupOrganization(ctx context.Context, name, domain string) (*Org, error)
 }
 
-// ApexService is the Salesforce find-or-create contract (design §4), used only with --use-apex.
+// ApexService is the Salesforce find-or-create contract (design §4), used with --use-apex (Deps.Apex) and for approved create rows (Deps.Creator).
 type ApexService interface {
 	FindOrCreate(ctx context.Context, req ApexRequest) (*ApexResult, error)
 }
 
-// Deps are the external dependencies; Members, Events, ECLAs, Lookup and Apex may be nil.
+// Deps are the external dependencies; Members, Events, ECLAs, Lookup, Apex and Creator may be nil.
+// Creator is the find-or-create of approved create rows; --use-apex never replaces it.
 type Deps struct {
 	Companies  CompanyStore
 	Signatures CCLALister
@@ -161,6 +173,7 @@ type Deps struct {
 	Members    MemberService
 	Lookup     OrgLookup
 	Apex       ApexService
+	Creator    ApexService
 	Out        io.Writer
 	Now        func() time.Time
 	Sleep      func(context.Context, time.Duration) error
@@ -197,6 +210,7 @@ type Row struct {
 	CCLACount         int
 	CLAGroupIDs       []string
 	CCLASignedOn      string
+	CCLALastSignedOn  string
 }
 
 // Group is the import unit: every row sharing one company_external_id.
@@ -211,15 +225,20 @@ type Group struct {
 	Duplicate    bool
 	NewID        string
 	Action       string
+	Dropped      []acs_service.OrgGrant
 	Org          *Org
 	OrgStatus    string
 	Live         string
 	Decision     *Decision
 	Replayed     bool
 	ViaApex      bool
+	ViaCreate    bool
+	CreateSite   string
 	Suggested    string
 	Err          error
 	liveErr      error
+	heldBack     []acs_service.OrgGrant
+	Lost         []string // ids of the dropped grants whose move failed and that were not put back on the old id
 }
 
 // Summary is the one-line run result.
@@ -272,6 +291,11 @@ func (g *Group) pinnedOld(row *Row) string {
 		return row.RawExternalID
 	}
 	return g.OldID
+}
+
+// createWebsite is the website a create row sends: the reviewer's when the mapping row has one, else the organization's own.
+func (g *Group) createWebsite() string {
+	return firstNonEmpty(g.CreateSite, g.Website())
 }
 
 // Website is the org-service website of the group's organization ("" when unknown).

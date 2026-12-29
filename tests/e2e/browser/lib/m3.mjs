@@ -96,7 +96,7 @@ export function m3(session, { sfid, name, group, sig }) {
       }
     }
     await card.waitFor({ state: 'visible', timeout: 60000 });
-    await card.click();
+    await e2e.clickClear(page, card);
     await page.getByTestId('org-easycla-detail-status').waitFor({ timeout: 60000 });
     await e2e.hideOverlays(page);
     await e2e.closeOverlay(page);
@@ -106,18 +106,16 @@ export function m3(session, { sfid, name, group, sig }) {
   }
 
   async function tab(t) {
-    await e2e.closeOverlay(page);
-    await page.getByTestId(`org-easycla-detail-tab-${t}`).click();
+    await e2e.clickClear(page, page.getByTestId(`org-easycla-detail-tab-${t}`));
     await sleep(2500);
     await e2e.closeOverlay(page);
   }
 
   const approvalDialog = () => page.getByTestId('org-easycla-approval-dialog');
   async function openAdd() {
-    await e2e.closeOverlay(page);
     const add = page.getByTestId('org-easycla-approval-add').getByRole('button');
     await add.waitFor({ state: 'visible', timeout: 60000 });
-    await add.click();
+    await e2e.clickClear(page, add);
     await approvalDialog().waitFor({ state: 'visible', timeout: 20000 });
   }
   async function pickKind(re) {
@@ -289,6 +287,15 @@ export function m3(session, { sfid, name, group, sig }) {
         e2e.info(cid, `row ${id} not on the first page; searched "${search}" -> visible=${seen}`);
       }
     }
+    // the tab and its search are paginated: a contributor with many acknowledgments has the row on a later page
+    const more = page.getByTestId('org-easycla-acknowledgments-load-more').getByRole('button');
+    let pages = 0;
+    while (!seen && pages < 20 && (await e2e.visible(more, 5000))) {
+      await more.click();
+      pages++;
+      seen = await e2e.visible(row, 8000);
+    }
+    if (pages) e2e.info(cid, `row ${id}: "Load more" clicked ${pages} time(s) -> visible=${seen}`);
     if (!seen) { e2e.check(cid, false, `acknowledgment row ${id} not rendered`); return null; }
     await row.getByTestId('org-easycla-acknowledgment-invalidate').getByRole('button').click();
     const dialog = page.getByTestId('org-easycla-invalidate-dialog');

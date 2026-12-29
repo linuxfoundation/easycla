@@ -402,6 +402,21 @@ func (mr *MockSignatureServiceMockRecorder) GetSignature(ctx, signatureID interf
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSignature", reflect.TypeOf((*MockSignatureService)(nil).GetSignature), ctx, signatureID)
 }
 
+// GetSignatureACL mocks base method.
+func (m *MockSignatureService) GetSignatureACL(ctx context.Context, signatureID string) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetSignatureACL", ctx, signatureID)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetSignatureACL indicates an expected call of GetSignatureACL.
+func (mr *MockSignatureServiceMockRecorder) GetSignatureACL(ctx, signatureID interface{}) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSignatureACL", reflect.TypeOf((*MockSignatureService)(nil).GetSignatureACL), ctx, signatureID)
+}
+
 // GetUserSignatures mocks base method.
 func (m *MockSignatureService) GetUserSignatures(ctx context.Context, params signatures.GetUserSignaturesParams, projectID *string) (*models.Signatures, error) {
 	m.ctrl.T.Helper()

@@ -35,7 +35,7 @@ import (
 
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 
-	githubpkg "github.com/google/go-github/v37/github"
+	githubpkg "github.com/google/go-github/v93/github"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"golang.org/x/oauth2"
 )
@@ -68,6 +68,7 @@ type SignatureService interface {
 	DeleteGithubOrganizationFromApprovalList(ctx context.Context, signatureID string, approvalListParams models.GhOrgAllowlist, githubAccessToken, lfUsername string) ([]models.GithubOrg, error)
 	UpdateApprovalList(ctx context.Context, authUser *auth.User, claGroupModel *models.ClaGroup, companyModel *models.Company, claGroupID string, params *models.ApprovalList, projectSFID string) (*models.Signature, error)
 
+	GetSignatureACL(ctx context.Context, signatureID string) ([]string, error)
 	AddCLAManager(ctx context.Context, signatureID, claManagerID string) (*models.Signature, error)
 	RemoveCLAManager(ctx context.Context, ignatureID, claManagerID string) (*models.Signature, error)
 
@@ -333,7 +334,10 @@ func (s service) GetGithubOrganizationsFromApprovalList(ctx context.Context, sig
 			&oauth2.Token{AccessToken: githubAccessToken},
 		)
 		tc := oauth2.NewClient(utils.NewContext(), ts)
-		client := githubpkg.NewClient(tc)
+		client, clientErr := githubpkg.NewClient(githubpkg.WithHTTPClient(tc))
+		if clientErr != nil {
+			return nil, clientErr
+		}
 
 		opt := &githubpkg.ListOptions{
 			PerPage: 100,
@@ -390,7 +394,10 @@ func (s service) AddGithubOrganizationToApprovalList(ctx context.Context, signat
 			&oauth2.Token{AccessToken: githubAccessToken},
 		)
 		tc := oauth2.NewClient(utils.NewContext(), ts)
-		client := githubpkg.NewClient(tc)
+		client, clientErr := githubpkg.NewClient(githubpkg.WithHTTPClient(tc))
+		if clientErr != nil {
+			return nil, clientErr
+		}
 
 		opt := &githubpkg.ListOptions{
 			PerPage: 100,
@@ -462,7 +469,10 @@ func (s service) DeleteGithubOrganizationFromApprovalList(ctx context.Context, s
 			&oauth2.Token{AccessToken: githubAccessToken},
 		)
 		tc := oauth2.NewClient(context.Background(), ts)
-		client := githubpkg.NewClient(tc)
+		client, clientErr := githubpkg.NewClient(githubpkg.WithHTTPClient(tc))
+		if clientErr != nil {
+			return nil, clientErr
+		}
 
 		opt := &githubpkg.ListOptions{
 			PerPage: 100,
@@ -562,7 +572,10 @@ func (s service) UpdateApprovalList(ctx context.Context, authUser *auth.User, cl
 		ProjectSFID:   projectSFID,
 	}
 
-	updatedCorporateSignature, err := s.repo.UpdateApprovalList(ctx, userModel, claGroupModel, companyModel.CompanyID, params, eventArgs)
+	// the approvals table rows are written last: they are throttled and nothing below depends on them
+	updateCtx, updateApprovalTable := deferApprovalTableUpdates(ctx)
+	defer updateApprovalTable()
+	updatedCorporateSignature, err := s.repo.UpdateApprovalList(updateCtx, userModel, claGroupModel, companyModel.CompanyID, params, eventArgs)
 
 	// Invalidate every cached PR-check decision for this project. Approval
 	// list mutations change who is authorized: users newly added must flip
@@ -1198,6 +1211,12 @@ func (s service) InvalidateProjectRecords(ctx context.Context, projectID, note s
 	return len(result.Signatures), nil
 }
 
+// GetSignatureACL returns the stored signature ACL usernames, unresolved entries included; nil when the
+// record or its signature_acl attribute is absent
+func (s service) GetSignatureACL(ctx context.Context, signatureID string) ([]string, error) {
+	return s.repo.GetSignatureACL(ctx, signatureID)
+}
+
 // AddCLAManager adds the specified manager to the signature ACL list
 func (s service) AddCLAManager(ctx context.Context, signatureID, claManagerID string) (*models.Signature, error) {
 	return s.repo.AddCLAManager(ctx, signatureID, claManagerID)
@@ -1463,7 +1482,7 @@ func (s service) updateChangeRequest(ctx context.Context, ghOrg *models.GithubOr
 	// Fetch committers
 	withCoAuthors := github.IsCoAuthorsEnabledForRepo(ghOrg.EnableCoAuthors, gitHubRepoName)
 	log.WithFields(f).Debugf("fetching commit authors for PR: %d using repository owner: %s, repo: %s", pullRequestID, gitHubOrgName, gitHubRepoName)
-	authors, anyMissing, authorsErr := github.GetPullRequestCommitAuthors(ctx, s.usersService, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
+	authors, anyMissing, headSHA, authorsErr := github.GetPullRequestCommitAuthorsAtHead(ctx, s.usersService, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
 	if authorsErr != nil {
 		log.WithFields(f).WithError(authorsErr).Warnf("unable to get commit authors for %s/%s for PR: %d", gitHubOrgName, gitHubRepoName, pullRequestID)
 		return authorsErr
@@ -1488,7 +1507,7 @@ func (s service) updateChangeRequest(ctx context.Context, ghOrg *models.GithubOr
 	log.WithFields(f).Debugf("commit authors status after allowlisting bots => signed: %+v, missing: %+v, allowlisted: %+v", signed, unsigned, allowlisted)
 
 	// update pull request
-	updateErr := github.UpdatePullRequest(ctx, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.claBaseAPIURL, s.claLandingPage, s.claLogoURL)
+	updateErr := github.UpdatePullRequestAtHead(ctx, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.claBaseAPIURL, s.claLandingPage, s.claLogoURL, headSHA)
 	if updateErr != nil {
 		log.WithFields(f).Debugf("unable to update PR: %d", pullRequestID)
 		return updateErr
@@ -1528,7 +1547,7 @@ func (s service) updateChangeRequestLegacyCompat(ctx context.Context, ghOrg *mod
 
 	withCoAuthors := github.IsCoAuthorsEnabledForRepo(ghOrg.EnableCoAuthors, gitHubRepoName)
 	log.WithFields(f).Debugf("fetching commit authors for PR: %d using repository owner: %s, repo: %s", pullRequestID, gitHubOrgName, gitHubRepoName)
-	authors, anyMissing, authorsErr := github.GetPullRequestCommitAuthors(ctx, s.usersService, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
+	authors, anyMissing, headSHA, authorsErr := github.GetPullRequestCommitAuthorsAtHead(ctx, s.usersService, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, withCoAuthors)
 	if authorsErr != nil {
 		log.WithFields(f).WithError(authorsErr).Warnf("unable to get commit authors for %s/%s for PR: %d", gitHubOrgName, gitHubRepoName, pullRequestID)
 		return authorsErr
@@ -1553,7 +1572,7 @@ func (s service) updateChangeRequestLegacyCompat(ctx context.Context, ghOrg *mod
 	log.WithFields(f).Debugf("commit authors status after allowlisting bots => signed: %+v, missing: %+v, allowlisted: %+v", signed, unsigned, allowlisted)
 
 	// update pull request
-	updateErr := github.UpdatePullRequestLegacyCompat(ctx, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.claBaseAPIURL, s.claLandingPage, s.claLogoURL, projectVersion)
+	updateErr := github.UpdatePullRequestLegacyCompatAtHead(ctx, ghOrg.OrganizationInstallationID, int(pullRequestID), gitHubOrgName, gitHubRepoName, githubRepository.ID, signed, unsigned, anyMissing, s.claBaseAPIURL, s.claLandingPage, s.claLogoURL, projectVersion, headSHA)
 	if updateErr != nil {
 		log.WithFields(f).Debugf("unable to update PR: %d", pullRequestID)
 		return updateErr

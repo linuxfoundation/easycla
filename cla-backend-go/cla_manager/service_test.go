@@ -31,11 +31,17 @@ func (f *fakeUsersService) GetUserByLFUserName(lfUserName string) (*models.User,
 
 type fakeCompanyService struct {
 	company.IService
-	company *models.Company
+	company     *models.Company
+	accessAdded []string
 }
 
 func (f *fakeCompanyService) GetCompany(_ context.Context, companyID string) (*models.Company, error) {
 	return f.company, nil
+}
+
+func (f *fakeCompanyService) AddUserToCompanyAccessList(_ context.Context, _ string, lfid string) error {
+	f.accessAdded = append(f.accessAdded, lfid)
+	return nil
 }
 
 type fakeProjectService struct {
@@ -50,9 +56,16 @@ func (f *fakeProjectService) GetCLAGroupByID(_ context.Context, claGroupID strin
 type fakeSignatureService struct {
 	signatures.SignatureService
 	signature         *models.Signature
+	addResult         *models.Signature
+	addCalls          int
 	removeCalls       int
 	removedSignatures []string
 	removedManagers   []string
+}
+
+func (f *fakeSignatureService) AddCLAManager(_ context.Context, _, _ string) (*models.Signature, error) {
+	f.addCalls++
+	return f.addResult, nil
 }
 
 func (f *fakeSignatureService) GetProjectCompanySignature(_ context.Context, companyID, projectID string, approved, signed *bool, nextKey *string, pageSize *int64) (*models.Signature, error) {
@@ -81,6 +94,10 @@ func (f *fakeEventsService) LogEvent(args *events.LogEventArgs) {
 	f.logged = append(f.logged, args)
 }
 
+func (f *fakeEventsService) LogEventWithContext(_ context.Context, args *events.LogEventArgs) {
+	f.LogEvent(args)
+}
+
 func TestRemoveClaManagerRejectsRemovingTheLastManager(t *testing.T) {
 	sigService := &fakeSignatureService{signature: &models.Signature{
 		SignatureID:  "sig-1",
@@ -103,6 +120,27 @@ func TestRemoveClaManagerRejectsRemovingTheLastManager(t *testing.T) {
 		}
 	}
 	assert.Zero(t, sigService.removeCalls, "the signature ACL must not be modified")
+}
+
+func TestAddClaManagerStopsWhenTheACLWriteFindsNoSignature(t *testing.T) {
+	sigService := &fakeSignatureService{signature: &models.Signature{SignatureID: "sig-1"}}
+	companyService := &fakeCompanyService{company: &models.Company{CompanyID: "company-1", CompanyName: "Acme"}}
+	eventsService := &fakeEventsService{}
+	s := service{
+		usersService:   &fakeUsersService{user: &models.User{UserID: "user-1", LfUsername: "new-manager"}},
+		companyService: companyService,
+		projectService: &fakeProjectService{claGroup: &models.ClaGroup{ProjectID: "cla-group-1", ProjectName: "My Project"}},
+		sigService:     sigService,
+		eventsService:  eventsService,
+	}
+
+	result, err := s.AddClaManager(context.Background(), &auth.User{UserName: "org-admin"}, "company-1", "cla-group-1", "new-manager", "proj-sfid")
+
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, ErrSignatureNotFound)
+	assert.Equal(t, 1, sigService.addCalls)
+	assert.Empty(t, companyService.accessAdded, "no company access without a stored manager")
+	assert.Zero(t, eventsService.logCalls, "no event without a stored manager")
 }
 
 func TestRemoveClaManagerRemovesOneOfTwoManagers(t *testing.T) {

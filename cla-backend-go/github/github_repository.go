@@ -23,7 +23,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	"github.com/sirupsen/logrus"
 
-	"github.com/google/go-github/v37/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/logging"
 )
@@ -125,10 +125,10 @@ func buildCompareAuthor(c *compareCommit) *github.User {
 	email := firstNonEmpty(out.GetEmail(), c.Commit.Author.Email)
 
 	if name != "" {
-		out.Name = github.String(name)
+		out.Name = utils.StringRef(name)
 	}
 	if email != "" {
-		out.Email = github.String(email)
+		out.Email = utils.StringRef(email)
 	}
 
 	return &out
@@ -160,19 +160,19 @@ func comparePayloadToRepositoryCommits(payload *compareResponse) []*github.Repos
 		}
 
 		rc := &github.RepositoryCommit{
-			SHA:    github.String(c.SHA),
+			SHA:    utils.StringRef(c.SHA),
 			Author: buildCompareAuthor(c),
 			Commit: &github.Commit{
-				Message: github.String(c.Commit.Message),
+				Message: utils.StringRef(c.Commit.Message),
 				Author:  &github.CommitAuthor{},
 			},
 		}
 
 		if name := strings.TrimSpace(c.Commit.Author.Name); name != "" {
-			rc.Commit.Author.Name = github.String(name)
+			rc.Commit.Author.Name = utils.StringRef(name)
 		}
 		if email := strings.TrimSpace(c.Commit.Author.Email); email != "" {
-			rc.Commit.Author.Email = github.String(email)
+			rc.Commit.Author.Email = utils.StringRef(email)
 		}
 
 		out = append(out, rc)
@@ -193,7 +193,7 @@ func fetchComparePage(
 		reqErr  error
 	)
 	for attempt := 1; attempt <= 6; attempt++ {
-		req, err := client.NewRequest("GET", path, nil)
+		req, err := client.NewRequest(ctx, "GET", path, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -205,11 +205,12 @@ func fetchComparePage(
 		req.Header.Set("Accept", "application/vnd.github+json")
 
 		payload = compareResponse{}
-		resp, reqErr = client.Do(ctx, req, &payload)
+		resp, reqErr = client.Do(req, &payload)
 		if reqErr == nil {
 			return comparePayloadToRepositoryCommits(&payload), resp, nil
 		}
-		if attempt >= 6 {
+		var ghErr *github.ErrorResponse
+		if attempt >= 6 || (errors.As(reqErr, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == http.StatusForbidden) {
 			return nil, resp, reqErr
 		}
 		log.WithFields(logrus.Fields{
@@ -231,24 +232,34 @@ func ListPullRequestCommitsCompare(
 	owner, repo string,
 	pullRequestID int,
 ) ([]*github.RepositoryCommit, error) {
+	commits, _, err := listPullRequestCommitsCompareAtHead(ctx, client, owner, repo, pullRequestID)
+	return commits, err
+}
+
+func listPullRequestCommitsCompareAtHead(
+	ctx context.Context,
+	client *github.Client,
+	owner, repo string,
+	pullRequestID int,
+) ([]*github.RepositoryCommit, string, error) {
 	pr, _, err := client.PullRequests.Get(ctx, owner, repo, pullRequestID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	baseSHA := pr.GetBase().GetSHA()
 	headSHA := pr.GetHead().GetSHA()
 	if baseSHA == "" || headSHA == "" {
-		return nil, fmt.Errorf("missing base/head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
+		return nil, "", fmt.Errorf("missing base/head SHA for %s/%s PR #%d", owner, repo, pullRequestID)
 	}
 	perPage := 100
 	firstPageCommits, firstResp, err := fetchComparePage(ctx, client, owner, repo, baseSHA, headSHA, 1, perPage, pullRequestID)
 
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if firstResp == nil || firstResp.NextPage == 0 {
-		return firstPageCommits, nil
+		return firstPageCommits, headSHA, nil
 	}
 
 	limit := ListCommitsParallelLimit
@@ -263,7 +274,7 @@ func ListPullRequestCommitsCompare(
 		for nextPage != 0 {
 			pageCommits, pageResp, err := fetchComparePage(ctx, client, owner, repo, baseSHA, headSHA, nextPage, perPage, pullRequestID)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			allCommits = append(allCommits, pageCommits...)
 			if pageResp == nil || pageResp.NextPage == 0 {
@@ -271,7 +282,7 @@ func ListPullRequestCommitsCompare(
 			}
 			nextPage = pageResp.NextPage
 		}
-		return allCommits, nil
+		return allCommits, headSHA, nil
 	}
 
 	lastPage := firstResp.LastPage
@@ -304,7 +315,7 @@ func ListPullRequestCommitsCompare(
 	wg.Wait()
 	select {
 	case err := <-errCh:
-		return nil, err
+		return nil, "", err
 	default:
 	}
 
@@ -312,7 +323,7 @@ func ListPullRequestCommitsCompare(
 	for page := 1; page <= lastPage; page++ {
 		allCommits = append(allCommits, pageResults[page]...)
 	}
-	return allCommits, nil
+	return allCommits, headSHA, nil
 }
 
 func (e *GraphQLError) Error() string {
@@ -793,6 +804,7 @@ func (u UserCommitSummary) getUserInfo(tagUser bool) string {
 }
 
 // SearchGithubUserByEmail searches for a GitHub user by email using the GitHub search API.
+// Organizations are excluded because they can't author commits or sign a CLA.
 // Returns the first found *github.User, or nil if not found or on error.
 func SearchGithubUserByEmail(ctx context.Context, client *github.Client, email string) (*github.User, error) {
 	f := logrus.Fields{
@@ -801,7 +813,7 @@ func SearchGithubUserByEmail(ctx context.Context, client *github.Client, email s
 	}
 	log.WithFields(f).Debugf("Searching for GitHub user by email: %s", email)
 
-	query := fmt.Sprintf("%s in:email", email)
+	query := fmt.Sprintf("%s in:email type:user", email)
 	opts := &github.SearchOptions{
 		ListOptions: github.ListOptions{PerPage: 1},
 	}
@@ -816,8 +828,13 @@ func SearchGithubUserByEmail(ctx context.Context, client *github.Client, email s
 		log.WithFields(f).Debugf("No GitHub user found with email: %s", email)
 		return nil, nil
 	}
-	log.WithFields(f).Debugf("Found GitHub user by email: %s", *result.Users[0].Login)
-	return result.Users[0], nil
+	user := result.Users[0]
+	if strings.EqualFold(user.GetType(), "Organization") {
+		log.WithFields(f).Debugf("Ignoring GitHub organization found by email: %s", user.GetLogin())
+		return nil, nil
+	}
+	log.WithFields(f).Debugf("Found GitHub user by email: %s", user.GetLogin())
+	return user, nil
 }
 
 // GetGitHubUserByLogin fetches a GitHub user by their login (username).
@@ -1298,7 +1315,7 @@ func GetCommitAuthorSignedStatus(
 		user := cachedUser
 		userSigned, companyAffiliation, signedErr := hasUserSigned(ctx, user, projectID)
 		if signedErr != nil {
-			log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %+v, project: %s", user, projectID)
+			log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %s, project: %s", user.UserID, projectID)
 			mu.Lock()
 			*unsigned = append(*unsigned, userSummary)
 			mu.Unlock()
@@ -1386,7 +1403,7 @@ func GetCommitAuthorSignedStatus(
 	log.WithFields(f).Debugf("checking to see if user has signed an ICLA or ECLA for project: %s", projectID)
 	userSigned, companyAffiliation, signedErr := hasUserSigned(ctx, user, projectID)
 	if signedErr != nil {
-		log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %+v, project: %s", user, projectID)
+		log.WithFields(f).WithError(signedErr).Warnf("has user signed error - user: %s, project: %s", user.UserID, projectID)
 		log.WithFields(f).Debugf("store caches: unsigned, hasUserSigned error (%+v)", projectCacheKey)
 		mu.Lock()
 		*unsigned = append(*unsigned, userSummary)
@@ -1525,6 +1542,62 @@ func GetPullRequestCommitAuthors(
 	return GetPullRequestCommitAuthorsREST(ctx, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 }
 
+var newGithubAppClient = NewGithubAppClient
+
+var ErrPullRequestHeadMoved = errors.New("pull request head moved during the evaluation")
+
+func GetPullRequestCommitAuthorsAtHead(
+	ctx context.Context,
+	usersService users.Service,
+	installationID int64,
+	pullRequestID int,
+	owner, repo string,
+	withCoAuthors bool,
+) ([]*UserCommitSummary, bool, string, error) {
+	f := logrus.Fields{
+		"functionName":  "github.github_repository.GetPullRequestCommitAuthorsAtHead",
+		"pullRequestID": pullRequestID,
+		"owner":         owner,
+		"repo":          repo,
+	}
+	client, err := newGithubAppClient(installationID)
+	if err != nil {
+		return nil, false, "", err
+	}
+	prCommitCount, prHeadSHA := 0, ""
+	if pr, _, prErr := client.PullRequests.Get(ctx, owner, repo, pullRequestID); prErr == nil && pr != nil {
+		prCommitCount, prHeadSHA = pr.GetCommits(), pr.GetHead().GetSHA()
+	}
+
+	summaries, anyMissing, headSHA, err := getPullRequestCommitAuthorsCompareAtHead(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	if err == nil {
+		return summaries, anyMissing, headSHA, nil
+	}
+	if prCommitCount == 0 || prCommitCount > 250 {
+		log.WithFields(f).WithError(err).Warn("compare-based commit enumeration failed; refusing unsafe REST fallback")
+		return nil, false, "", err
+	}
+	log.WithFields(f).WithError(err).Warn("compare-based commit enumeration failed, falling back to REST PR commits")
+
+	summaries, anyMissing, err = getPullRequestCommitAuthorsREST(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	if err != nil {
+		return nil, false, "", err
+	}
+	if prHeadSHA == "" || lastCommitSHA(summaries) != prHeadSHA {
+		return nil, false, "", fmt.Errorf("%w: %s/%s PR #%d head %s", ErrPullRequestHeadMoved, owner, repo, pullRequestID, prHeadSHA)
+	}
+	return summaries, anyMissing, prHeadSHA, nil
+}
+
+func lastCommitSHA(summaries []*UserCommitSummary) string {
+	for i := len(summaries) - 1; i >= 0; i-- {
+		if summaries[i] != nil && summaries[i].SHA != "" {
+			return summaries[i].SHA
+		}
+	}
+	return ""
+}
+
 func GetPullRequestCommitAuthorsCompare(
 	ctx context.Context,
 	usersService users.Service,
@@ -1533,6 +1606,30 @@ func GetPullRequestCommitAuthorsCompare(
 	owner, repo string,
 	withCoAuthors bool,
 ) ([]*UserCommitSummary, bool, error) {
+	client, err := NewGithubAppClient(installationID)
+	if err != nil {
+		log.WithFields(logrus.Fields{
+			"functionName":  "github.github_repository.GetPullRequestCommitAuthorsCompare",
+			"pullRequestID": pullRequestID,
+			"owner":         owner,
+			"repo":          repo,
+			"withCoAuthors": withCoAuthors,
+		}).WithError(err).Warn("unable to create Github client")
+		return nil, false, err
+	}
+	summaries, anyMissing, _, err := getPullRequestCommitAuthorsCompareAtHead(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
+	return summaries, anyMissing, err
+}
+
+func getPullRequestCommitAuthorsCompareAtHead(
+	ctx context.Context,
+	client *github.Client,
+	usersService users.Service,
+	installationID int64,
+	pullRequestID int,
+	owner, repo string,
+	withCoAuthors bool,
+) ([]*UserCommitSummary, bool, string, error) {
 	const fn = "github.github_repository.GetPullRequestCommitAuthorsCompare"
 	f := logrus.Fields{
 		"functionName":  fn,
@@ -1542,16 +1639,10 @@ func GetPullRequestCommitAuthorsCompare(
 		"withCoAuthors": withCoAuthors,
 	}
 
-	client, err := NewGithubAppClient(installationID)
-	if err != nil {
-		log.WithFields(f).WithError(err).Warn("unable to create Github client")
-		return nil, false, err
-	}
-
-	commits, err := ListPullRequestCommitsCompare(ctx, client, owner, repo, pullRequestID)
+	commits, headSHA, err := listPullRequestCommitsCompareAtHead(ctx, client, owner, repo, pullRequestID)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("compare request failed")
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	userCommitSummary := make([]*UserCommitSummary, 0, len(commits))
@@ -1617,11 +1708,24 @@ func GetPullRequestCommitAuthorsCompare(
 	}
 
 	wg.Wait()
-	return userCommitSummary, anyMissing.Load(), nil
+	return userCommitSummary, anyMissing.Load(), headSHA, nil
+}
+
+func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
+	client, err := NewGithubAppClient(installationID)
+	if err != nil {
+		log.WithFields(logrus.Fields{
+			"functionName":  "github.github_repository.GetPullRequestCommitAuthorsREST",
+			"pullRequestID": pullRequestID,
+			"withCoAuthors": withCoAuthors,
+		}).WithError(err).Warn("unable to create Github client")
+		return nil, false, err
+	}
+	return getPullRequestCommitAuthorsREST(ctx, client, usersService, installationID, pullRequestID, owner, repo, withCoAuthors)
 }
 
 //nolint:gocyclo // complexity is acceptable for now
-func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
+func getPullRequestCommitAuthorsREST(ctx context.Context, client *github.Client, usersService users.Service, installationID int64, pullRequestID int, owner, repo string, withCoAuthors bool) ([]*UserCommitSummary, bool, error) {
 	fn := "github.github_repository.GetPullRequestCommitAuthorsREST"
 	f := logrus.Fields{
 		"functionName":  fn,
@@ -1630,12 +1734,6 @@ func GetPullRequestCommitAuthorsREST(ctx context.Context, usersService users.Ser
 	}
 	var userCommitSummary []*UserCommitSummary
 	var mu sync.Mutex
-
-	client, err := NewGithubAppClient(installationID)
-	if err != nil {
-		log.WithFields(f).WithError(err).Warn("unable to create Github client")
-		return nil, false, err
-	}
 
 	anyMissing := false
 	opts := &github.ListOptions{PerPage: 100}
@@ -1762,7 +1860,7 @@ func EditIssueCommentIfChanged(ctx context.Context, client *github.Client, owner
 	}
 	log.WithFields(f).Debugf("editing comment %d on %s/%s PR #%d (old=%d bytes, new=%d bytes)",
 		commentID, owner, repo, prNum, len(oldNorm), len(newNorm))
-	_, _, err = client.Issues.EditComment(ctx, owner, repo, commentID, &github.IssueComment{Body: &newBody})
+	_, _, err = client.Issues.UpdateComment(ctx, owner, repo, commentID, github.IssueCommentRequest{Body: newBody})
 	if err != nil {
 		return false, err
 	}
@@ -1810,14 +1908,22 @@ func GetPRCommitSHA(ctx context.Context, gh *github.Client, owner, repo string, 
 }
 
 func UpdatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL string) error {
-	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false)
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false, "")
 }
 
 func UpdatePullRequestLegacyCompat(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string) error {
-	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true)
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true, "")
 }
 
-func updatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string, legacyCheckRun bool) error {
+func UpdatePullRequestAtHead(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, headSHA string) error {
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, utils.V2, false, headSHA)
+}
+
+func UpdatePullRequestLegacyCompatAtHead(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, headSHA string) error {
+	return updatePullRequest(ctx, installationID, pullRequestID, owner, repo, repoID, signed, missing, anyMissing, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion, true, headSHA)
+}
+
+func updatePullRequest(ctx context.Context, installationID int64, pullRequestID int, owner, repo string, repoID *int64, signed []*UserCommitSummary, missing []*UserCommitSummary, anyMissing bool, CLABaseAPIURL, CLALandingPage, CLALogoURL, projectVersion string, legacyCheckRun bool, headSHA string) error {
 	f := logrus.Fields{
 		"functionName":   "github.github_repository.UpdatePullRequest",
 		"installationID": installationID,
@@ -1826,7 +1932,7 @@ func updatePullRequest(ctx context.Context, installationID int64, pullRequestID 
 		"pullRequestID":  pullRequestID,
 	}
 
-	client, err := NewGithubAppClient(installationID)
+	client, err := newGithubAppClient(installationID)
 	if err != nil || client == nil {
 		log.WithFields(f).WithError(err).Warn("unable to create Github client")
 		return err
@@ -1847,12 +1953,14 @@ func updatePullRequest(ctx context.Context, installationID int64, pullRequestID 
 		return succeedErr
 	}
 
-	var commitSHA string
+	commitSHA := headSHA
 	if legacyCheckRun {
-		commitSHA, err = GetPRCommitSHA(ctx, client, owner, repo, pullRequestID)
-		log.WithFields(f).Debugf("Got commit SHA for %s/%s PR %d: %s", owner, repo, pullRequestID, commitSHA)
-		if err != nil {
-			return err
+		if commitSHA == "" {
+			commitSHA, err = GetPRCommitSHA(ctx, client, owner, repo, pullRequestID)
+			log.WithFields(f).Debugf("Got commit SHA for %s/%s PR %d: %s", owner, repo, pullRequestID, commitSHA)
+			if err != nil {
+				return err
+			}
 		}
 		if len(missing) > 0 {
 			checkRunErr := createLegacyActionRequiredCheckRun(ctx, client, owner, repo, commitSHA, installationID, repoID, pullRequestID, missing, CLABaseAPIURL, projectVersion)
@@ -1907,8 +2015,7 @@ func updatePullRequest(ctx context.Context, installationID int64, pullRequestID 
 			}
 		} else {
 			// No previous comment - create new with the current body
-			newComment := &github.IssueComment{Body: &body}
-			_, _, err2 := client.Issues.CreateComment(ctx, owner, repo, pullRequestID, newComment)
+			_, _, err2 := client.Issues.CreateComment(ctx, owner, repo, pullRequestID, github.IssueCommentRequest{Body: body})
 			if err2 != nil {
 				log.WithFields(f).WithError(err2).Debug("unable to create comment")
 				return err2
@@ -2017,14 +2124,14 @@ func createLegacyActionRequiredCheckRun(ctx context.Context, client *github.Clie
 		},
 	}
 
-	req, err := client.NewRequest("POST", fmt.Sprintf("repos/%s/%s/check-runs", owner, repo), payload)
+	req, err := client.NewRequest(ctx, "POST", fmt.Sprintf("repos/%s/%s/check-runs", owner, repo), payload)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github.antiope-preview+json")
-	resp, err := client.Do(ctx, req, nil)
+	resp, err := client.Do(req, nil)
 	if err != nil && resp != nil && resp.Response != nil {
-		log.WithFields(logrus.Fields{
+		entry := log.WithFields(logrus.Fields{
 			"functionName":            "github.github_repository.createLegacyActionRequiredCheckRun",
 			"owner":                   owner,
 			"repo":                    repo,
@@ -2034,7 +2141,13 @@ func createLegacyActionRequiredCheckRun(ctx context.Context, client *github.Clie
 			"x-accepted-github-perms": resp.Response.Header.Get("X-Accepted-GitHub-Permissions"),
 			"x-oauth-scopes":          resp.Response.Header.Get("X-OAuth-Scopes"),
 			"x-github-request-id":     resp.Response.Header.Get("X-GitHub-Request-Id"),
-		}).Warnf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		})
+		// the GitHub App holds no Checks permission: that 403 is its expected answer
+		if resp.Response.StatusCode == http.StatusForbidden && strings.Contains(resp.Response.Header.Get("X-Accepted-GitHub-Permissions"), "checks=write") {
+			entry.Debugf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		} else {
+			entry.Warnf("check-run create failed; see X-Accepted-GitHub-Permissions for required GitHub App permissions")
+		}
 	}
 	return err
 }
@@ -2600,12 +2713,12 @@ type Status struct {
 // GitHub API docs:https://docs.github.com/en/rest/commits/statuses
 func CreateStatus(ctx context.Context, client *github.Client, owner, repo, sha string, status *Status) (*Status, *github.Response, error) {
 	u := fmt.Sprintf("repos/%v/%v/statuses/%v", owner, repo, sha)
-	req, err := client.NewRequest("POST", u, status)
+	req, err := client.NewRequest(ctx, "POST", u, status)
 	if err != nil {
 		return nil, nil, err
 	}
 	c := new(Status)
-	resp, err := client.Do(ctx, req, c)
+	resp, err := client.Do(req, c)
 	if err != nil {
 		return nil, resp, err
 	}

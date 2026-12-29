@@ -6,6 +6,7 @@ package company
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -30,6 +31,8 @@ import (
 
 const (
 	SignatureReferenceIndex = "reference-signature-index"
+	// SignatureProjectReferenceIndex is the signatures index keyed by CLA group and reference
+	SignatureProjectReferenceIndex = "signature-project-reference-index"
 )
 
 // IRepository interface methods
@@ -38,6 +41,7 @@ type IRepository interface { //nolint
 	GetCompanies(ctx context.Context) (*models.Companies, error)
 	GetCompany(ctx context.Context, companyID string) (*models.Company, error)
 	GetCompanyByExternalID(ctx context.Context, companySFID string) (*models.Company, error)
+	GetCompanyByExternalIDForCLAGroup(ctx context.Context, companySFID, claGroupID string) (*models.Company, error)
 	GetCompaniesByExternalID(ctx context.Context, companySFID string, includeChildCompanies bool) ([]*models.Company, error)
 	GetCompanyBySigningEntityName(ctx context.Context, signingEntityName string) (*models.Company, error)
 	GetCompanyByName(ctx context.Context, companyName string) (*models.Company, error)
@@ -188,6 +192,82 @@ func (repo repository) GetCompanyByExternalID(ctx context.Context, companySFID s
 	}
 
 	return companyRecords[0], nil
+}
+
+// GetCompanyByExternalIDForCLAGroup returns the company row of the SFID that holds an active CCLA for the CLA group, otherwise the row GetCompanyByExternalID returns
+func (repo repository) GetCompanyByExternalIDForCLAGroup(ctx context.Context, companySFID, claGroupID string) (*models.Company, error) {
+	picked, err := repo.GetCompanyByExternalID(ctx, companySFID)
+	if err != nil || claGroupID == "" {
+		return picked, err
+	}
+	rows, err := repo.GetCompaniesByExternalID(ctx, companySFID, true)
+	if err != nil {
+		return nil, err
+	}
+	return companyWithCCLA(picked, rows, func(companyID string) (bool, error) {
+		return repo.hasActiveCCLA(ctx, companyID, claGroupID)
+	})
+}
+
+func companyWithCCLA(picked *models.Company, rows []*models.Company, hasCCLA func(companyID string) (bool, error)) (*models.Company, error) {
+	if len(rows) < 2 {
+		return picked, nil
+	}
+	ordered := []*models.Company{picked}
+	for _, row := range rows {
+		if row.CompanyID != picked.CompanyID {
+			ordered = append(ordered, row)
+		}
+	}
+	sort.SliceStable(ordered[1:], func(i, j int) bool {
+		return companyIsOlder(ordered[1+i], ordered[1+j])
+	})
+	for _, row := range ordered {
+		found, err := hasCCLA(row.CompanyID)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			return row, nil
+		}
+	}
+	return picked, nil
+}
+
+func (repo repository) hasActiveCCLA(ctx context.Context, companyID, claGroupID string) (bool, error) {
+	condition := expression.Key("signature_project_id").Equal(expression.Value(claGroupID)).
+		And(expression.Key("signature_reference_id").Equal(expression.Value(companyID)))
+	filter := expression.Name("signature_type").Equal(expression.Value(utils.SignatureTypeCCLA)).
+		And(expression.Name("signature_reference_type").Equal(expression.Value(utils.SignatureReferenceTypeCompany))).
+		And(expression.Name("signature_user_ccla_company_id").AttributeNotExists()).
+		And(expression.Name("signature_approved").Equal(expression.Value(true))).
+		And(expression.Name("signature_signed").Equal(expression.Value(true)))
+	expr, err := expression.NewBuilder().WithKeyCondition(condition).WithFilter(filter).Build()
+	if err != nil {
+		return false, err
+	}
+	queryInput := &dynamodb.QueryInput{
+		ExpressionAttributeNames:  expr.Names(),
+		ExpressionAttributeValues: expr.Values(),
+		KeyConditionExpression:    expr.KeyCondition(),
+		FilterExpression:          expr.Filter(),
+		TableName:                 aws.String(repo.signatureTableName),
+		IndexName:                 aws.String(SignatureProjectReferenceIndex),
+		Select:                    aws.String(dynamodb.SelectCount),
+	}
+	for {
+		results, queryErr := repo.dynamoDBClient.QueryWithContext(ctx, queryInput)
+		if queryErr != nil {
+			return false, queryErr
+		}
+		if aws.Int64Value(results.Count) > 0 {
+			return true, nil
+		}
+		if len(results.LastEvaluatedKey) == 0 {
+			return false, nil
+		}
+		queryInput.ExclusiveStartKey = results.LastEvaluatedKey
+	}
 }
 
 // GetCompaniesByExternalID returns a list of companies based on the company external ID. A company will have more than one if/when the SF record has multiple entity names - for which we create separate EasyCLA company records

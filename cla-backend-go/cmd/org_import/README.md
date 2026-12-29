@@ -15,7 +15,7 @@ For every EasyCLA company with an **active CCLA** (`signature_type=ccla`, `signa
 | Route | When | What happens (apply mode) |
 |---|---|---|
 | `register` | `company_external_id` is a live Salesforce account id (`001…`, 15/18 chars) | `POST /b2b_orgs {"sfid": id}` on the LFX v2 member-service (idempotent) |
-| `rewrite` | id is `lf…` (legacy console) or a dead `001…` account | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy ACS grants old→new, rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
+| `rewrite` | id is `lf…` (legacy console), a dead `001…` account, or a live `001…` account with an approved `move` mapping row | needs a new Salesforce id from `--mapping` (or `--use-apex`): copy the EasyCLA role grants old→new (see the safety rules), rewrite `company_external_id` on every row of the group (old id kept in `previous_company_external_id`), re-key activity events, delete old grants, register the new id |
 | `manual` | empty/invalid id, ambiguous/unapproved mapping, collision on the target Account without a decision (§4.1), no/shared website on the Apex path | nothing; listed with `manual_reason` and a suggested action |
 
 A **group** is every company row sharing one `company_external_id` (signing entities of one organization); it is
@@ -32,7 +32,13 @@ Safety rules:
   write and a journal write failure stops the group); re-running the same command converges.
 - The row rewrite is a conditional write (`company_external_id = <exact stored value>`); a concurrent change stops that group only.
 - Grants are copied before rows are rewritten and old grants deleted last, each old grant re-checked (and copied if missing) right before
-  its deletion: managers never lose access.
+  its deletion: managers never lose access. ACS keeps a user's organization scope roles in one organization, so such a grant (`contact`)
+  cannot be copied while it exists on the old id: it is created on the new id right after the old grants are deleted, and a user who holds an
+  organization role in a third organization keeps that one - the grant is then listed in `dropped_grants.csv`.
+  A grant of a user who no longer exists on the platform cannot be created anywhere: it is deleted with the others and listed there too.
+- Only `cla-manager`, `cla-manager-designee`, `cla-signatory`, `contributor` and `contact` are copied, also to an Account the run creates; every other
+  role (`company-admin`, `viewer`) is deleted with the old id and listed in `dropped_grants.csv`; the journal keeps the list by grant id, so a resumed
+  run still reports it.
 - An apply that could not finish is refused before its first write: rewrites without `--state`, or any register/rewrite without member-service.
 - `register` is stateless and needs no Salesforce input — it is the only route ever scheduled (§6).
 
@@ -69,7 +75,8 @@ Safety rules:
   Check: `STAGE=dev bin/org-import ingest --routes register --ids <known live 001 id>` must print `live=live`. A 403 on one Account while
   others answer 200 is `live=unregistered` (no b2b_org yet, §3.2); a 403 on every Account checked, or a 403 from the token endpoint, is
   `live=error` (never treated as dead) and the run exits 1.
-- Nothing sensitive is ever written: report files contain company names/ids only; tokens stay in memory.
+- Nothing sensitive is ever written: report files contain company names/ids only - except `dropped_grants.csv`, the one file that names LF users
+  (the sweep workflow does not upload it; it travels in the report e-mail); the journal and run.log identify such a grant by its grant id; tokens stay in memory.
 
 ## 3. Commands
 
@@ -89,7 +96,7 @@ report flags:     [--email-to a@x,b@y] [--no-email] [--no-aws-log] [--aws-log-gr
 | `--tranche N` | act on at most N groups (planning still classifies everything) |
 | `--ids` | only these groups; accepts old **or** new external ids (comma-separated) |
 | `--mapping` | Salesforce mapping CSV (§4); required for the rewrite route unless `--use-apex` |
-| `--decisions` | duplicate-review decisions CSV (§4.1): collapse/distinct verdicts for old ids landing on one Account |
+| `--decisions` | review decisions CSV (§4.1): collapse/distinct verdicts for old ids landing on one Account, and `skip` for organizations that are not imported |
 | `--shared-domains` | file replacing the built-in shared-domain list (§4.2; one domain per line, `#` comments) |
 | `--state` | append-only JSONL; one record per group per step; unfinished groups are replayed first on the next run. Required for `--apply` with the rewrite route (exit 2 otherwise) |
 | `--routes` | `register`, `rewrite` or both (default both) |
@@ -122,8 +129,9 @@ Output line: `audit stage=dev companies=N eligible_groups=M MISSING_SFID=a INVAL
 — the five tiers are 1:1 with `utils/audit_company_reachability.sh`; route counts are per row (only rows in eligible groups have a route).
 
 Files (`--out-dir`):
-- `audit.csv` — `company_id, company_name, signing_entity_name, company_external_id, id_shape(001|lf|empty|other), active_ccla, ccla_count, ecla_count, org_service(200|404|err), website, duplicate_sfid_group, route, manual_reason, tier, acs_roles, suggested_account`.
-  `ecla_count` is filled only for active rows that are manual, duplicate or unresolvable and for every row of `possible_duplicates.csv` (cheap); `-1` = count failed.
+- `audit.csv` — `company_id, company_name, signing_entity_name, company_external_id, id_shape(001|lf|empty|other), active_ccla, ccla_count, ecla_count, org_service(200|404|err), website, duplicate_sfid_group, route, manual_reason, tier, acs_roles, suggested_account, last_cla_activity, ccla_records` (`YYYY-MM-DD` of the newest active CCLA signing or employee acknowledgement of the row).
+  `ecla_count` is filled for rows without an active CCLA, for active rows that are manual, duplicate or unresolvable and for every row of `possible_duplicates.csv` (cheap); `-1` = count failed.
+  `ccla_records` counts the CCLA signature rows of the company in any state: with `active_ccla=false` a value above 0 means an unsigned or invalidated CCLA, 0 means none.
   `acs_roles` (`role=count;…` of the ACS grants scoped to the old id; `err` = listing failed) is filled in `audit.csv` for eligible `001`/`lf` groups and
   for duplicate-set rows with those id shapes (`possible_duplicates.csv` has no `acs_roles` column). `suggested_account` lists up to three existing Accounts a dead/legacy/manual/duplicate row could belong to:
   `<id> <name> [inventory:domain|inventory:name|crm:domain|crm:name]` (inventory = other Accounts served by org-service for the same import,
@@ -156,7 +164,7 @@ rewrite  lfbd1c2b3a4d5e6f7a8  shape=lf    rows=1 new_id=0014100000NewNewNe actio
 rewrite  0014100000DeadDead1  shape=001   rows=1 live=dead reason=no_mapping | Dead Corp        <- pending: needs a mapping row
 manual   c0ffee00-...         shape=empty rows=1 reason=empty_external_id | Empty Inc
 PLAN register 0014100000Te0G7AAJ: POST /b2b_orgs {sfid:0014100000Te0G7AAJ} (rows: c-live,c-live-sub)
-PLAN rewrite lfbd1c2b3a4d5e6f7a8 -> 0014100000NewNewNe (matched): wait org-service; copy ACS grants; rewrite 1 row(s) c-lf; re-key events; delete old grants; POST /b2b_orgs {sfid:0014100000NewNewNe}
+PLAN rewrite lfbd1c2b3a4d5e6f7a8 -> 0014100000NewNewNe (matched): wait org-service; copy the EasyCLA role grants; rewrite 1 row(s) c-lf; re-key events; delete old grants; POST /b2b_orgs {sfid:0014100000NewNewNe}
 TARGETS (rewrite destinations grouped by Account):
 target 0014100000NewNewNe groups=1 old_ids=lfbd1c2b3a4d5e6f7a8 existing_rows=0 status=ok
 MANUAL ACTIONS (1):
@@ -165,7 +173,8 @@ stage=dev mode=dry-run eligible=4 registered=0 rewritten=0 pending=1 manual=1 fa
 ```
 
 - `live=live|dead|unregistered|unverified|error` — member-service `GET /b2b_orgs/{id}`; `unregistered` = 403 while other Accounts answer 200
-  (the Account has no b2b_org yet; the group stays `pending`/`unregistered` unless `--register-unregistered`); `unverified` = member-service
+  (no b2b_org yet, or an Account member-service cannot read; a usable mapping row makes the group a `rewrite`, otherwise it stays
+  `pending`/`unregistered` unless `--register-unregistered`); `unverified` = member-service
   not configured for the stage (the group stays `pending`/`crm_unverified`, nothing is written); `error` is never treated as dead.
 - `pending` — rewrite candidates without a resolved new id (no mapping row, or a `register` POST answered 404 = dead account) and register
   candidates that are `unregistered`/`crm_unverified`. Rewrite ones appear in `to_salesforce.csv`.
@@ -180,12 +189,19 @@ Files (all rewritten after apply with the final state):
 - `plan.csv` — `key, old_id, id_shape, route, manual_reason, live, org_service, website, domain, shared_domain, new_id, action, decision, reviewer, company_ids, company_names, error, suggested_account`.
 - `manual_actions.csv` — one row per manual/pending/failed group with `reason`, `suggested_action` (what a human must do next) and `suggested_account` (§3.1).
 - `targets.csv` — rewrite destinations grouped by Account: `target_sfid, groups, old_ids, company_ids, company_names, existing_rows, decision, reviewer, status(ok|needs_decision|distinct_conflict|target_forms_differ)`.
+- `dropped_grants.csv` (written at the end of an apply only) — `old_id, new_id, username, role, object_type, object_id, grant_id, reason`: every grant the rewrites
+  recorded in `--state` deleted on an old id without a copy on the target (safety rules, §1); grant one on `new_id` by hand if it is needed. `username` is
+  filled for the grants this run deleted; a row carried from the journal of an earlier or interrupted run has only its `grant_id`. A grant that a
+  failed group was moving and could not put back on the old id is listed too, with its `username`, so the name is not lost before the resumed run.
 - `to_salesforce.csv` — `old_id, name, website, ccla_signed_date, domain, shared_domain, suggested_account` — the hand-off to sales ops (§4).
 - `columns.csv` — the column legend (§3.1), covering every file above.
 
 Manual reasons: `empty_external_id`, `invalid_id_shape`, `mapping_ambiguous`, `mapping_not_approved`, `mapping_same_id` (also the 15/18-char form of the same Account),
 `sfid_alias_forms` (rows of one Account carry both its 15- and 18-char id — normalize them to one form first; §4), `target_forms_differ`
 (ids landing on one Account use both forms — normalize the mapping/rows first; a decision does not lift it),
+`target_not_live` (member-service cannot read the `new_id`: GET answered 404 or 403, the Account was deleted or merged, or is not published yet — re-run, then fix the mapping row),
+`not_imported` (a `skip` decision of a reviewer, §4.1 — nothing to do), `skip_conflict` (the mapping target is the Account of a skipped id, or a skipped id whose rewrite already began — change the mapping row or drop the decision),
+`move_chain` (this rewrite and another one of the plan meet on one Account, one onto it and one from it — they run one after the other, a rewrite that already began first),
 `target_collision` (several old ids → one Account, or the Account already has EasyCLA rows, and no decision covers it — §4.1), `distinct_conflict`
 (a `distinct` decision spans two ids resolved to the same Account), `missing_website` / `shared_domain` (Apex path only, §4.2),
 `apex_match_needs_approval`, `apex_error`, `not_eligible` (the register POST answered 422: the Account is neither a company Account nor holds a membership — excluded, nothing to do);
@@ -211,6 +227,9 @@ and a writer that read the company row before `rewrite_rows` may still add event
 (`events recheck old -> new: N listed, M re-keyed`; dry run lists only). It runs with the `rewrite` route only, honours `--ids` and the tranche
 budget left after the planned groups (skipped rechecks are counted; groups rewritten by this run are rechecked from the next run on), is never
 journaled (so it repeats every run) and fails — instead of re-keying — a group whose recorded rows are gone or no longer carry the recorded new id.
+After a `move` the recheck follows the journal: a group that a later completed rewrite moved on is rechecked against the Account its companies
+are on now, a group that a rewrite planned in this run moves on waits for the next run, and a group whose old Account carries company
+rows again (or receives them in this run) is `left out` — the events listed there belong to the rows that are on it now.
 A failing step stops that group (state records it), the run continues with the next group and exits 1 with `FAILED …` lines.
 
 Expected runtime: register = seconds per group; rewrite = the org-service wait (new Salesforce accounts take up to ~40 minutes to appear;
@@ -227,15 +246,21 @@ lfbd1c2b3a4d5e6f7a8,0014100000NewNewNe,matched,true
 lf000000000000000001,,ambiguous,false
 ```
 
-- `action`: `matched` (existing account found by domain/name — **requires `approved=true`**, a human checked it), `created` (new account created for this org, accepted as is), `ambiguous` (several candidates — stays manual).
-- `new_id` must be a 15/18-char alphanumeric Salesforce id (`ambiguous` rows may leave it empty); `new_id == old_id` is refused (`mapping_same_id`).
+- `action`: `matched` (existing account found by domain/name — **requires `approved=true`**, a human checked it), `created` (new account created for this org, accepted as is), `ambiguous` (several candidates — stays manual),
+  `create` (**requires `approved=true`** and an empty `new_id`: the apply creates the Account through the member-service find-or-create of the
+  company create flow, with the organization's name and website; an Account that already matches the website stops the group for review;
+  an optional fifth column `website` on a create row gives the website to use instead of the organization's own - for an organization whose
+  website is missing or shared, and for a row keyed by its `company_id`, which has no organization to take one from),
+  `move` (**requires `approved=true`**: rewrites the id onto `new_id` even when its own Account is live in Salesforce — for a duplicate
+  Account that is merged or deleted afterwards; no other row takes a company off a live Account, it stays on the `register` route).
+- `new_id` must be a 15/18-char alphanumeric Salesforce id (`ambiguous` and `create` rows leave it empty); `new_id == old_id` is refused (`mapping_same_id`).
 - Ids are compared **per Account**: the 15-char id and its 18-char form (first 15 chars + checksum) name the same target, so co-targeting
   mappings and rows already carrying the other form collide the same way; a source group whose Account appears in the inventory in both
   forms is `sfid_alias_forms` (manual) until the rows are normalized to one form, and a destination that would end up carrying both forms
   is `target_forms_differ` (manual; no decision lifts it). Journal keys, CAS values and `old_id` stay the exact stored value.
 - One row per `old_id`; two old ids pointing to the same `new_id` (or a `new_id` some EasyCLA row already carries) → `target_collision` until a
   `collapse` decision covers them (§4.1); `distinct` decisions cannot share an Account.
-- Loader errors are fatal and name the line: `missing column`, `expected N columns`, `approved must be true|false`, `empty old_id`, `duplicate old_id`, `new_id … is not a Salesforce account id`, `action must be matched|created|ambiguous`.
+- Loader errors are fatal and name the line: `missing column`, `expected N columns`, `approved must be true|false`, `empty old_id`, `duplicate old_id`, `new_id … is not a Salesforce account id`, `action must be matched|created|ambiguous|create|move`.
 - Rows with an empty or malformed `company_external_id` (`empty_external_id` / `invalid_id_shape` in `unresolvable.csv`, `manual_actions.csv`)
   have no organization id to key on, so `old_id` is the row's **`company_id`** instead (`<company_id>,001…,matched,true`). Such a row is a
   group of its own — blank or garbage values are never grouped —, the write is conditional on that one row still carrying its current value
@@ -259,12 +284,18 @@ Outcome of the human duplicate review. CSV with header `decision,old_ids,target_
 decision,old_ids,target_sfid,reviewer,note
 collapse,lfaaaa000000000000001;lfbbbb000000000000002,0014100000NewNewNe,michal,same company (Acme Inc / Acme GmbH)
 distinct,lfcccc000000000000003;lfdddd000000000000004,,michal,different companies despite the shared domain
+skip,lfeeee000000000000005,,heather,not imported: the CCLA covers nobody
 ```
 
 - `collapse` — the listed old ids (and any EasyCLA rows already on `target_sfid`) are one organization: the Account may receive all of them.
   Without it every Account that would end up with more than one old id — including one that already has EasyCLA rows — is `target_collision`.
 - `distinct` — the listed old ids are different organizations; ≥2 ids, no target. If two of them still resolve to one Account the groups become
   `distinct_conflict` (fix the mapping). `reviewer` is required; an old id may appear in one decision only.
+- `skip` — the listed old ids (the `company_id` for a row without a usable id) are not imported: nothing is looked up, registered, rewritten
+  or listed in `to_salesforce.csv` for them and their EasyCLA rows stay as they are (`not_imported` in `plan.csv`, with the reviewer). No
+  target; an id that matches no eligible group gets a `WARNING`. Drop the mapping row of a skipped id, if there is one. A group mapped
+  onto the Account of a skipped id is `skip_conflict`; so is a skipped id whose rewrite already began - that group fails until the
+  decision is dropped or the rewrite is undone by hand.
 - Decisions never change the mapping: the Account comes from `--mapping` / Apex; the decision only approves the collision.
 
 ### 4.2 Shared domains (`--shared-domains`)
@@ -290,7 +321,7 @@ list (one domain per line, `#` comments). Mapping rows are explicit human decisi
 Verification per tranche (pick 3 groups):
 - `GET /b2b_orgs/{new id}` → 200 (member-service).
 - org-service `GET /organizations/{new id}` → 200.
-- ACS `GET /users/rolescopes/organization?orgid={new id}&scopetype=all` with `X-LFX-CACHE: false` → same users/roles as the old id had; old id → empty.
+- ACS `GET /users/rolescopes/organization?orgid={new id}&scopetype=all` with `X-LFX-CACHE: false` → every user/role/scope the old id had, minus the rows of `dropped_grants.csv` (an existing Account also keeps its own grants); old id → empty.
 - `GET /v4/company/external/{new id}/cla-groups` lists the CCLA; `GET /v4/company/{companyID}/project/{projectSFID}/events` still shows the pre-rewrite history.
 - DynamoDB row: `company_external_id = new`, `previous_company_external_id = old`.
 - Corporate Console: a CLA manager of the company logs in, sees the company and its CCLA; Self Serve org lens shows the organization.
@@ -317,7 +348,7 @@ GitHub Actions `.github/workflows/org-import-sweep.yml`:
   unset or `off` (default) ⇒ the scheduled job does nothing. Scheduled runs are always `--routes register`. Manual runs ignore the variables.
 - Promotion: ≥10 clean manual runs (dry-run, then apply) → set the variable to `dry-run`, read the artifacts for a week → `apply`.
   Rollback: set `off` (no deploy, no code change). The `prod` environment's protection rules (reviewers) apply to every run.
-- Each run uploads `org-import-out/` (run.log and the CSVs of §3.2) as artifact `org-import-out-<stage>-<run id>`, copies run.log to CloudWatch
+- Each run uploads `org-import-out/` (run.log and the CSVs of §3.2, without `dropped_grants.csv`: keep `notify` on for a rewrite apply, the report e-mail is the only place that file goes) as artifact `org-import-out-<stage>-<run id>`, copies run.log to CloudWatch
   Logs and e-mails the report (§8) — scheduled runs included.
 - IAM: the `github-actions-deploy` role of each account must allow the DynamoDB/SSM access listed in §2 (it deploys the API, so it already does).
 
@@ -327,7 +358,7 @@ GitHub Actions `.github/workflows/org-import-sweep.yml`:
 |---|---|---|
 | setup | `loading SSM config` / `STAGE is not set` | wrong account/profile or missing stage |
 | planning | `live=error` | member-service GET failed (403 on every Account = missing `auditor`/access tuple, token 403, network) — fix access; nothing is classified dead |
-| planning | `live=unregistered` / `unregistered` | the Account answers 403 while others answer 200: no b2b_org yet; pending unless `--register-unregistered` |
+| planning | `live=unregistered` / `unregistered` | the Account answers 403 while others answer 200: no b2b_org yet; pending unless `--register-unregistered` or a usable mapping row rewrites it |
 | apply | `WARNING: b2b_org … not yet visible after 5 checks` | the POST succeeded but the GET still answers 403/404 (FGA tuples pending); re-check later, nothing to redo |
 | planning | `live=unverified` / `crm_unverified` | no member-service params for the stage; groups stay pending, nothing is registered |
 | apply | `rewrite apply requires --state` / `member-service is not configured` | refused before the first write; every planned group is reported as failed |

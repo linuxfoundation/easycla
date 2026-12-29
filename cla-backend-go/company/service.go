@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-openapi/strfmt"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 	"github.com/linuxfoundation/easycla/cla-backend-go/user"
+	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 	"github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/client/organizations"
 	orgServiceModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
@@ -44,6 +46,7 @@ type IService interface { // nolint
 	GetCompany(ctx context.Context, companyID string) (*models.Company, error)
 	GetCompanyByExternalID(ctx context.Context, companySFID string) (*models.Company, error)
 	ResolveCompany(ctx context.Context, companyIDOrSFID string) (*models.Company, error)
+	ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error)
 	GetCompaniesByExternalID(ctx context.Context, companySFID string, includeChildCompanies bool) ([]*models.Company, error)
 	GetCompanyBySigningEntityName(ctx context.Context, signingEntityName, companySFID string) (*models.Company, error)
 	SearchCompanyByName(ctx context.Context, companyName string, nextKey string) (*models.Companies, error)
@@ -458,6 +461,13 @@ func (s service) sendRequestAccessEmail(ctx context.Context, companyModel *model
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: New Company Manager Access Request for %s", companyName)
 	recipients := []string{recipientAddress}
+	getStarted := fmt.Sprintf(`<p>To get started, please log into the <a href="%s" target="_blank">EasyCLA Corporate Console</a>, and select your
+company.You can choose to accept or deny the request.
+</p>`, utils.GetCorporateURL())
+	if lensURL := utils.GetOrgLensURL(companyModel.CompanyExternalID, ""); lensURL != "" {
+		getStarted = fmt.Sprintf(`<p>To get started, please open <a href="%s" target="_blank">your company's EasyCLA page in the Organization lens</a>.
+</p>`, lensURL)
+	}
 	body := fmt.Sprintf(`
 <p>Hello %s,</p>
 <p>This is a notification email from EasyCLA regarding the company %s.</p>
@@ -465,12 +475,10 @@ func (s service) sendRequestAccessEmail(ctx context.Context, companyModel *model
 By approving this request the user could view and apply for CLA Manager
 status on projects associated with your company. </p>
 %s
-<p>To get started, please log into the <a href="%s" target="_blank">EasyCLA Corporate Console</a>, and select your
-company.You can choose to accept or deny the request.
-</p>
+%s
 %s
 %s`,
-		recipientName, companyName, companyName, requestedUserInfo, utils.GetCorporateURL(),
+		recipientName, companyName, companyName, requestedUserInfo, getStarted,
 		utils.GetEmailHelpContent(false), utils.GetEmailSignOffContent())
 
 	err := utils.SendEmail(subject, body, recipients)
@@ -491,6 +499,16 @@ func (s service) sendRequestApprovedEmailToRecipient(ctx context.Context, compan
 	}
 	companyName := companyModel.CompanyName
 
+	getStarted := fmt.Sprintf(`<p>To get started, please log into the <a href="%s" target="_blank">EasyCLA Corporate Console</a>, and select your
+company. From there you will be able to view the list of projects which have EasyCLA configured and apply for CLA
+Manager status.
+</p>`, utils.GetCorporateURL())
+	if lensURL := utils.GetOrgLensURL(companyModel.CompanyExternalID, ""); lensURL != "" {
+		getStarted = fmt.Sprintf(`<p>To get started, please open <a href="%s" target="_blank">your company's EasyCLA page in the Organization lens</a>.
+From there you will be able to view the CLA Groups your company takes part in.
+</p>`, lensURL)
+	}
+
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: Company Manager Access Approved for %s", companyName)
 	recipients := []string{recipientAddress}
@@ -501,13 +519,10 @@ func (s service) sendRequestApprovedEmailToRecipient(ctx context.Context, compan
 This means that you can now view and apply for CLA Manager status on
 projects associated with your company.
 </p>
-<p>To get started, please log into the <a href="%s" target="_blank">EasyCLA Corporate Console</a>, and select your
-company. From there you will be able to view the list of projects which have EasyCLA configured and apply for CLA
-Manager status.
-</p>
+%s
 %s
 %s`,
-		recipientName, companyName, companyName, utils.GetCorporateURL(),
+		recipientName, companyName, companyName, getStarted,
 		utils.GetEmailHelpContent(false), utils.GetEmailSignOffContent())
 
 	err := utils.SendEmail(subject, body, recipients)
@@ -680,9 +695,18 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 	if orgClient == nil {
 		return nil, err
 	}
-	org, orgErr := orgClient.GetOrganization(ctx, companyIDOrSFID)
+	org, orgErr := orgClient.ReadOrganization(ctx, companyIDOrSFID)
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
+			if sfid := organization_service.CatalogueAccountID(companyIDOrSFID); sfid != "" {
+				stored, storedErr := s.repo.GetCompanyByExternalID(ctx, sfid)
+				if storedErr == nil {
+					return stored, nil
+				}
+				if _, missing := storedErr.(*utils.CompanyNotFound); !missing {
+					return nil, storedErr
+				}
+			}
 			log.WithFields(f).Debug("no company row and no organization - not found")
 			return nil, &utils.CompanyNotFound{Message: "no company or organization matching the id", CompanyID: companyIDOrSFID}
 		}
@@ -700,6 +724,16 @@ func (s service) ResolveCompany(ctx context.Context, companyIDOrSFID string) (*m
 	}
 	log.WithFields(f).Debugf("no company row - returning virtual company for organization %s", org.Name)
 	return VirtualCompany(org.ID, org.Name), nil
+}
+
+// ResolveCompanyForCLAGroup is ResolveCompany, except that a company resolved through its Salesforce ID
+// is the row of that ID holding an active CCLA for the CLA group, when there is one
+func (s service) ResolveCompanyForCLAGroup(ctx context.Context, companyIDOrSFID, claGroupID string) (*models.Company, error) {
+	comp, err := s.ResolveCompany(ctx, companyIDOrSFID)
+	if err != nil || claGroupID == "" || comp.CompanyID == companyIDOrSFID || comp.CompanyID == comp.CompanyExternalID || comp.CompanyExternalID == "" {
+		return comp, err
+	}
+	return s.repo.GetCompanyByExternalIDForCLAGroup(ctx, comp.CompanyExternalID, claGroupID)
 }
 
 // VirtualCompany is the non-persisted view of an organization that has no EasyCLA row yet.
@@ -748,6 +782,12 @@ func (s service) GetCompanyBySigningEntityName(ctx context.Context, signingEntit
 	return comp, nil
 }
 
+// searchLookupConcurrency keeps the company lookups of one organization search within the Lambda's file descriptors
+const searchLookupConcurrency = 32
+
+// searchResultLimit is the most organizations one organization search fetches and looks up
+const searchResultLimit = 1000
+
 func (s service) SearchOrganizationByName(ctx context.Context, orgName string, websiteName string, includeSigningEntityName bool, filter string) (*models.OrgList, error) {
 	f := logrus.Fields{
 		"functionName":             "company.service.SearchOrganizationByName",
@@ -760,19 +800,28 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 
 	osc := organization_service.GetClient()
 	log.WithFields(f).Debug("Searching organizations by name and website...")
-	orgs, err := osc.SearchOrganization(ctx, orgName, websiteName, filter)
+	orgs, more, err := osc.SearchOrganizations(ctx, orgName, websiteName, filter, searchResultLimit)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("problem searching organizations by name and website")
 		return nil, err
 	}
+	if more {
+		log.WithFields(f).Warnf("the search matches more than %d organizations - only the first %d are returned", searchResultLimit, searchResultLimit)
+	}
 
 	resultsChannel := make(chan *models.Org, len(orgs))
 	var wg sync.WaitGroup
+	lookups := make(chan struct{}, searchLookupConcurrency)
 
 	wg.Add(len(orgs))
 	for _, org := range orgs {
+		lookups <- struct{}{}
 		go func(org *orgServiceModels.Organization) {
 			defer wg.Done()
+			defer func() { <-lookups }()
+			if includeSigningEntityName && len(org.SigningEntityName) == 0 {
+				return
+			}
 			// get company by external ID
 			cclaEnabled := false
 			company, err := s.repo.GetCompanyByExternalID(ctx, org.ID)
@@ -792,6 +841,13 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 				if err != nil {
 					log.WithFields(f).WithError(err).Warnf("problem checking if ccla is enabled for company: %s", company.CompanyID)
 					return
+				}
+				if !cclaEnabled {
+					cclaEnabled, err = s.isCCLAEnabledForSiblingCompany(ctx, company)
+					if err != nil {
+						log.WithFields(f).WithError(err).Warnf("problem checking if ccla is enabled for the other company records of: %s", org.ID)
+						return
+					}
 				}
 			}
 
@@ -838,6 +894,11 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 	for orgResult := range resultsChannel {
 		result.List = append(result.List, orgResult)
 	}
+	if websiteName == "" && filter == "" {
+		if added := s.newCompanyNotListed(ctx, orgName, includeSigningEntityName, orgs, more); added != nil {
+			result.List = append(result.List, added)
+		}
+	}
 
 	// Sort the results
 	sort.Slice(result.List, func(i, j int) bool {
@@ -851,4 +912,108 @@ func (s service) SearchOrganizationByName(ctx context.Context, orgName string, w
 	})
 
 	return result, nil
+}
+
+// isCCLAEnabledForSiblingCompany reports whether another company record of the same Salesforce ID has CCLA enabled
+func (s service) isCCLAEnabledForSiblingCompany(ctx context.Context, company *models.Company) (bool, error) {
+	if company.CompanyExternalID == "" {
+		return false, nil
+	}
+	rows, err := s.repo.GetCompaniesByExternalID(ctx, company.CompanyExternalID, true)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.CompanyID == company.CompanyID {
+			continue
+		}
+		enabled, enabledErr := s.repo.IsCCLAEnabledForCompany(ctx, row.CompanyID)
+		if enabledErr != nil {
+			return false, enabledErr
+		}
+		if enabled {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// newCompanyWindow bounds how long a company row counts as new for the organization search (lfx-self-serve#3795)
+const newCompanyWindow = 24 * time.Hour
+
+// newCompanyNotListed returns the company created under exactly this name while the organization service does not list its account yet
+func (s service) newCompanyNotListed(ctx context.Context, orgName string, includeSigningEntityName bool, listed []*orgServiceModels.Organization, cut bool) *models.Org {
+	f := logrus.Fields{
+		"functionName":   "company.service.newCompanyNotListed",
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+		"orgName":        orgName,
+	}
+	name := strings.TrimSpace(orgName)
+	if name == "" {
+		return nil
+	}
+	company, err := s.repo.GetCompanyByName(ctx, name)
+	if err != nil {
+		log.WithFields(f).WithError(err).Warn("problem looking up the company by name")
+		return nil
+	}
+	if company == nil || !isAccountID(company.CompanyExternalID) || time.Since(time.Time(company.Created)) > newCompanyWindow {
+		return nil
+	}
+	signingEntityName := strings.TrimSpace(company.SigningEntityName)
+	if includeSigningEntityName && signingEntityName == "" {
+		return nil
+	}
+	var upstream *orgServiceModels.Organization
+	for _, org := range listed {
+		if !sameAccount(org.ID, company.CompanyExternalID) {
+			continue
+		}
+		if !includeSigningEntityName || len(org.SigningEntityName) > 0 {
+			return nil
+		}
+		upstream = org
+	}
+	if upstream == nil && organization_service.CatalogueSearchEnabled() {
+		if org, orgErr := organization_service.GetClient().CatalogueAccount(ctx, company.CompanyExternalID); orgErr == nil {
+			upstream = org
+		}
+	} else if upstream == nil && cut {
+		if org, orgErr := organization_service.GetClient().ReadOrganization(ctx, company.CompanyExternalID); orgErr == nil {
+			upstream = org
+		}
+	}
+	cclaEnabled, err := s.IsCCLAEnabledForCompany(ctx, company.CompanyID)
+	if err != nil {
+		log.WithFields(f).WithError(err).Warnf("problem checking if ccla is enabled for company: %s", company.CompanyID)
+		return nil
+	}
+	hasB2BAccount := false
+	org := &models.Org{
+		OrganizationID:   company.CompanyExternalID,
+		OrganizationName: company.CompanyName,
+		CclaEnabled:      &cclaEnabled,
+		HasB2bAccount:    &hasB2BAccount,
+	}
+	if upstream != nil {
+		hasB2BAccount = strings.TrimSpace(upstream.SalesforceB2BAccountID) != ""
+		org.OrganizationID, org.OrganizationName, org.OrganizationWebsite = upstream.ID, upstream.Name, upstream.Link
+	}
+	if includeSigningEntityName {
+		org.SigningEntityNames = []string{signingEntityName}
+	}
+	return org
+}
+
+func isAccountID(id string) bool {
+	return (len(id) == 15 || len(id) == 18) && strings.HasPrefix(id, "001") && utils.IsSalesForceID(id)
+}
+
+func sameAccount(a, b string) bool {
+	canonicalA, okA := memberService.SFID18(a)
+	canonicalB, okB := memberService.SFID18(b)
+	if okA && okB {
+		return canonicalA == canonicalB
+	}
+	return len(a) >= 15 && len(b) >= 15 && a[:15] == b[:15]
 }

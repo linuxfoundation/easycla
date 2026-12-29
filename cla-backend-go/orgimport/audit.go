@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 )
 
 // Tiers mirror utils/audit_company_reachability.sh so counts can be cross-checked.
@@ -40,6 +42,8 @@ type AuditRow struct {
 	OrgName      string
 	ACSRoles     string
 	Suggested    string
+	LastActivity string
+	CCLARecords  int
 }
 
 // AuditResult is the audit output; Duplicates are the candidate-target sets (rows sharing an id,
@@ -116,6 +120,8 @@ func Audit(ctx context.Context, deps Deps, opts Options) (*AuditResult, error) {
 
 	res.collectDuplicates(byName, byDomain)
 	res.countECLAs(ctx, deps.ECLAs)
+	res.collectLastActivity(ctx, deps.ECLAs)
+	res.countCCLARecords(ctx, deps.Signatures)
 	inDup := map[string]bool{}
 	for _, set := range res.Duplicates {
 		for _, r := range set {
@@ -261,8 +267,8 @@ func mergeOverlapping(sets [][]*Row) [][]*Row {
 	return out
 }
 
-// countECLAs fills ECLACount for the active manual/duplicate/unresolvable rows and for every row of a
-// candidate set (inactive ones included); -1 marks a failed count.
+// countECLAs fills ECLACount for the active manual/duplicate/unresolvable rows, for every row of a
+// candidate set and for every row without an active CCLA; -1 marks a failed count.
 func (res *AuditResult) countECLAs(ctx context.Context, counter ECLACounter) {
 	if counter == nil {
 		return
@@ -274,7 +280,7 @@ func (res *AuditResult) countECLAs(ctx context.Context, counter ECLACounter) {
 		}
 	}
 	for _, ar := range res.Rows {
-		if reported[ar.Row.CompanyID] || (ar.Row.ActiveCCLA && (ar.Route == RouteManual || ar.Duplicate || ar.unresolvable())) {
+		if reported[ar.Row.CompanyID] || !ar.Row.ActiveCCLA || ar.Route == RouteManual || ar.Duplicate || ar.unresolvable() {
 			ar.ECLACounted = true
 			if n, cErr := counter.CountECLAs(ctx, ar.Row.CompanyID); cErr == nil {
 				ar.ECLACount = n
@@ -283,6 +289,62 @@ func (res *AuditResult) countECLAs(ctx context.Context, counter ECLACounter) {
 			}
 		}
 	}
+}
+
+// countCCLARecords fills CCLARecords with the CCLA signature rows of each company in any state; -1 marks a failed listing.
+func (res *AuditResult) countCCLARecords(ctx context.Context, lister CCLALister) {
+	cclas, err := lister.GetCCLASignatures(ctx, nil, nil)
+	records := map[string]int{}
+	for _, s := range cclas {
+		if s != nil && s.SignatureType == utils.SignatureTypeCCLA && s.SignatureReferenceType == utils.SignatureReferenceTypeCompany {
+			records[s.SignatureReferenceID]++
+		}
+	}
+	for _, ar := range res.Rows {
+		ar.CCLARecords = records[ar.Row.CompanyID]
+		if err != nil {
+			ar.CCLARecords = -1
+		}
+	}
+}
+
+// collectLastActivity fills LastActivity (YYYY-MM-DD) for the active rows: the newest of the CCLA signing days and,
+// when the counter dates them, of the signed employee acknowledgements (4 workers); "err" marks a failed lookup.
+func (res *AuditResult) collectLastActivity(ctx context.Context, counter ECLACounter) {
+	dater, dated := counter.(ECLADater)
+	var rows []*AuditRow
+	for _, ar := range res.Rows {
+		if ar.Row.ActiveCCLA {
+			rows = append(rows, ar)
+		}
+	}
+	runWorkers(len(rows), func(i int) {
+		ar := rows[i]
+		ar.LastActivity = ar.Row.CCLALastSignedOn
+		if !dated {
+			return
+		}
+		d, err := dater.LatestECLA(ctx, ar.Row.CompanyID)
+		switch {
+		case err != nil:
+			ar.LastActivity = "err"
+		case d > ar.LastActivity:
+			ar.LastActivity = d
+		}
+	})
+}
+
+// signedDay is the UTC day of a signature, from its dates in the order my_clas reads them: signed_on, the DocuSign
+// completion, date_created, approx_date_created, date_modified.
+func signedDay(dates ...string) string {
+	d := firstNonEmpty(dates...)
+	if d == "" {
+		return ""
+	}
+	if d = utils.FormatTimeString(d); len(d) > 10 {
+		return d[:10]
+	}
+	return d
 }
 
 // addDuplicates appends a candidate set once: the same rows reached by name and by domain are one set.
@@ -391,7 +453,7 @@ func writeAuditReports(dir string, res *AuditResult) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	rows := [][]string{{"company_id", "company_name", "signing_entity_name", "company_external_id", "id_shape", "active_ccla", "ccla_count", "ecla_count", "org_service", "website", "duplicate_sfid_group", "route", "manual_reason", "tier", "acs_roles", "suggested_account"}}
+	rows := [][]string{{"company_id", "company_name", "signing_entity_name", "company_external_id", "id_shape", "active_ccla", "ccla_count", "ecla_count", "org_service", "website", "duplicate_sfid_group", "route", "manual_reason", "tier", "acs_roles", "suggested_account", "last_cla_activity", "ccla_records"}}
 	var unresolvable [][]string
 	unresolvable = append(unresolvable, []string{"company_id", "company_name", "signing_entity_name", "company_external_id", "id_shape", "ccla_count", "ecla_count", "org_service", "manual_reason"})
 	for _, ar := range res.Rows {
@@ -400,7 +462,7 @@ func writeAuditReports(dir string, res *AuditResult) error {
 		if ar.ECLACounted {
 			ecla = strconv.Itoa(ar.ECLACount)
 		}
-		rows = append(rows, []string{r.CompanyID, r.CompanyName, r.SigningEntityName, r.ExternalID, string(ar.Shape), strconv.FormatBool(r.ActiveCCLA), strconv.Itoa(r.CCLACount), ecla, ar.OrgStatus, ar.Website, strconv.FormatBool(ar.Duplicate), string(ar.Route), ar.ManualReason, ar.Tier, ar.ACSRoles, ar.Suggested})
+		rows = append(rows, []string{r.CompanyID, r.CompanyName, r.SigningEntityName, r.ExternalID, string(ar.Shape), strconv.FormatBool(r.ActiveCCLA), strconv.Itoa(r.CCLACount), ecla, ar.OrgStatus, ar.Website, strconv.FormatBool(ar.Duplicate), string(ar.Route), ar.ManualReason, ar.Tier, ar.ACSRoles, ar.Suggested, ar.LastActivity, strconv.Itoa(ar.CCLARecords)})
 		if r.ActiveCCLA && ar.unresolvable() {
 			unresolvable = append(unresolvable, []string{r.CompanyID, r.CompanyName, r.SigningEntityName, r.ExternalID, string(ar.Shape), strconv.Itoa(r.CCLACount), ecla, ar.OrgStatus, ar.ManualReason})
 		}
@@ -472,12 +534,77 @@ func writeIngestReports(dir string, plan *Plan) error {
 		}
 		targets = append(targets, []string{t.SFID, strconv.Itoa(len(t.Groups)), strings.Join(t.OldIDs(), ";"), strings.Join(ids, ";"), strings.Join(names, ";"), strconv.Itoa(len(t.Existing)), decision, reviewer, t.Status})
 	}
-	for name, data := range map[string][][]string{"plan.csv": rows, "to_salesforce.csv": toSF, "manual_actions.csv": manual, "targets.csv": targets} {
+	files := map[string][][]string{"plan.csv": rows, "to_salesforce.csv": toSF, "manual_actions.csv": manual, "targets.csv": targets}
+	if plan.applied {
+		files["dropped_grants.csv"] = plan.droppedRows()
+	} else if err := os.Remove(filepath.Join(dir, "dropped_grants.csv")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for name, data := range files {
 		if err := writeCSV(filepath.Join(dir, name), data); err != nil {
 			return err
 		}
 	}
 	return writeColumnsCSV(dir)
+}
+
+// droppedRows lists, from the journal, the grants deleted without a copy by every rewrite whose cleanup finished;
+// the journal holds no usernames, so only the grants this run saw carry one.
+func (p *Plan) droppedRows() [][]string {
+	rows := [][]string{{"old_id", "new_id", "username", "role", "object_type", "object_id", "grant_id", "reason"}}
+	if p.state == nil {
+		return rows
+	}
+	users := map[string]string{}
+	for _, g := range p.Groups {
+		for _, gr := range g.Dropped {
+			users[gr.GrantID] = gr.Username
+		}
+	}
+	keys := make([]string, 0, len(p.state.Last))
+	for k := range p.state.Last {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	reported := map[string]bool{}
+	for _, k := range keys {
+		rec := p.state.Last[k]
+		if rec.Step != StepDone && rec.Step != StepRegister && (rec.Step != StepCleanup || rec.Status != statusOK) {
+			continue
+		}
+		for _, gr := range rec.Dropped {
+			reported[gr.GrantID] = true
+			reason := dropReason(gr.RoleName)
+			if containsString(rec.Lost, gr.GrantID) {
+				reason = reasonLost
+			}
+			rows = append(rows, []string{rec.OldID, rec.NewID, users[gr.GrantID], firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reason})
+		}
+	}
+	for _, g := range p.Groups {
+		for _, gr := range g.Dropped {
+			if containsString(g.Lost, gr.GrantID) && !reported[gr.GrantID] {
+				rows = append(rows, []string{g.OldID, g.NewID, gr.Username, firstNonEmpty(gr.RoleName, gr.RoleID), gr.ObjectTypeName, gr.ObjectID, gr.GrantID, reasonLost})
+			}
+		}
+	}
+	return rows
+}
+
+const (
+	reasonNotEasyCLA = "not an EasyCLA role"
+	reasonRefused    = "refused by ACS"
+	reasonLost       = "move failed and the grant was not put back on old_id"
+)
+
+func dropReason(roleName string) string {
+	switch {
+	case roleName == "":
+		return ""
+	case easyCLARoles[roleName]:
+		return reasonRefused
+	}
+	return reasonNotEasyCLA
 }
 
 // domainOf returns the group's website domain and "true"/"false" for the shared-domain flag.

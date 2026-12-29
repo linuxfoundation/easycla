@@ -114,8 +114,10 @@ try {
       const me1 = await signing.myAgreements(s2.context, fx.group);
       const valid = me1.fixture.filter((a) => a.kind === 'ECLA' && a.status === 'valid');
       check('C3-ID2-MECLAS-VALID', valid.length === 1 && (!ack.signatureId || valid[0].id === ack.signatureId), `valid ECLA rows for the group=${valid.length} ${JSON.stringify(valid)}`);
-      const acks = await h.pollAcks((l) => freshValid(l).length > 0, 20);
-      targetAck = freshValid(acks)[0] || null;
+      // an acknowledgment that only lost its approval-list criteria is recovered by the next click-through under its old id
+      const signedNow = (l) => l.filter((a) => id2Ack(a) && h.ackValid(a) && (!preIds.has(h.ackId(a)) || h.ackId(a) === ack.signatureId));
+      const acks = await h.pollAcks((l) => signedNow(l).length > 0, 20);
+      targetAck = signedNow(acks)[0] || null;
       check('C3-MANAGER-SEES-ID2-ACK', !!targetAck, `acknowledgments tab data: fresh valid ID2 ack=${targetAck ? h.ackId(targetAck) : 'none'}`);
     } catch (err) {
       check('C3-ID2-EXPLICIT-ACK', false, `error: ${err.message} at ${s2.page.url().slice(0, 120)}`);
@@ -173,8 +175,7 @@ try {
   await s1.page.getByTestId('org-easycla-managers-row').first().waitFor({ state: 'visible', timeout: 60000 });
   await sleep(1500);
   async function addId2(cid) {
-    await e2e.closeOverlay(s1.page);
-    await s1.page.getByTestId('org-easycla-managers-add').getByRole('button').click();
+    await e2e.clickClear(s1.page, s1.page.getByTestId('org-easycla-managers-add').getByRole('button'));
     const dialog = s1.page.getByTestId('org-easycla-add-manager-dialog');
     await dialog.waitFor({ state: 'visible', timeout: 20000 });
     const fields = dialog.locator('input');
@@ -226,7 +227,7 @@ try {
   const m3Flag = flags2[cfg('LD_FLAG_M3')];
   const p2 = new URL(s2.page.url()).pathname;
   const cards2 = await s2.page.locator('[data-testid="org-easycla-card-link"]').count();
-  const nav2 = await s2.page.$$eval('nav a[href], aside a[href]', (as) => [...new Set(as.filter((a) => /^\/org\//.test(a.getAttribute('href') || '')).map((a) => (a.textContent || '').trim().replace(/\s+/g, ' ')))]).catch(() => []);
+  const nav2 = await s2.page.$$eval('nav a[href], aside a[href]', (as) => [...new Set(as.filter((a) => /^\/(org|company)\//.test(a.getAttribute('href') || '')).map((a) => (a.textContent || '').trim().replace(/\s+/g, ' ')))]).catch(() => []);
   const text2 = await e2e.bodyText(s2.page);
   await e2e.shot(s2.page, 'id2-bridge-easycla');
   if (m3Flag === false) skip('C9-ID2-BRIDGE-PAGE', `${cfg('LD_FLAG_M3')}=false for ${ID2}: the CLA-only Organization lens page is not released to this identity; path=${p2}`);

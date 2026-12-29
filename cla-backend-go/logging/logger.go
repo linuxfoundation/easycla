@@ -74,7 +74,7 @@ func init() {
 	}
 
 	// Default log level
-	logger.SetLevel(logrus.DebugLevel)
+	logger.SetLevel(logrus.InfoLevel)
 
 	envLogLevel := os.Getenv("LOG_LEVEL")
 	switch strings.ToLower(envLogLevel) {

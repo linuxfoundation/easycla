@@ -70,7 +70,6 @@ type Handlers struct {
 	gerritInstances   *store.GerritInstancesStore
 	githubOrgs        *store.GitHubOrgsStore
 	gitlabOrgs        *store.GitLabOrgsStore
-	companyInvites    *store.CompanyInvitesStore
 	cclaAllowlistReqs *store.CCLAAllowlistRequestsStore
 	salesforce        *salesforce.Service
 	github            *githublegacy.Service
@@ -191,12 +190,6 @@ func NewHandlers() *Handlers {
 		h.gitlabOrgs = glos
 	}
 
-	cis, err := store.NewCompanyInvitesStoreFromEnv(ctx)
-	if err != nil {
-		logging.Warnf("company invites store init failed: %v", err)
-	} else {
-		h.companyInvites = cis
-	}
 	cars, err := store.NewCCLAAllowlistRequestsStoreFromEnv(ctx)
 	if err != nil {
 		logging.Warnf("ccla allowlist requests store init failed: %v", err)
@@ -347,6 +340,22 @@ func validateURL(value string) (string, error) {
 		return "", fmt.Errorf("Invalid URL specified")
 	}
 	return value, nil
+}
+
+var gerritHostName = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]*[a-zA-Z0-9])$`)
+
+// validateGerritURL accepts an https URL with a host name only: no IP literal, credentials or fragment (lfx-self-serve-ops#1585)
+func validateGerritURL(value string) (string, error) {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "https" || !gerritHostName.MatchString(parsed.Hostname()) || parsed.User != nil || strings.Contains(value, "#") {
+		return "", fmt.Errorf("Invalid URL specified")
+	}
+	return value, nil
+}
+
+// gerritConsoleURL is the Contributor Console link of a Gerrit agreement; the Gerrit URL travels as an encoded query value
+func gerritConsoleURL(consoleHost, projectID, contractType, gerritURL string) string {
+	return fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleHost, projectID, contractType, url.QueryEscape(gerritURL))
 }
 
 func getAttrStringSlice(item map[string]types.AttributeValue, key string) []string {
@@ -973,7 +982,7 @@ func (h *Handlers) MethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	// the same path+method exists in v1. Hug can return 404 ("not defined") for
 	// these method+version combinations, not 405.
 	//
-	// Cypress functional tests currently expect 404 for these cases:
+	// These cases answer 404:
 	//   - POST/PUT /v2/company
 	//   - DELETE /v2/company/{company_id}
 	//   - DELETE /v2/project/{project_id}
@@ -1137,6 +1146,17 @@ func githubCommentContainsEasyCLACommand(commentBody string) bool {
 		}
 	}
 	return false
+}
+
+var mergeQueueHeadRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]+$`)
+
+// mergeGroupPullRequestNumber takes the number from GitHub's own queue branch name; the commit message, which the
+// contributor writes, is only the fallback (lfx-self-serve-ops#1600)
+func mergeGroupPullRequestNumber(headRef, message string) (string, bool) {
+	if matches := mergeQueueHeadRef.FindStringSubmatch(headRef); len(matches) == 2 {
+		return matches[1], true
+	}
+	return extractPullRequestNumberFromMergeGroupMessage(message)
 }
 
 func extractPullRequestNumberFromMergeGroupMessage(message string) (string, bool) {
@@ -1473,7 +1493,7 @@ func (h *Handlers) handleLegacyGithubMergeGroup(ctx context.Context, payload map
 		return errors.New("missing merge_group head_sha")
 	}
 	message := githubActivityStringValue(payload, "merge_group", "head_commit", "message")
-	changeRequestID, ok := extractPullRequestNumberFromMergeGroupMessage(message)
+	changeRequestID, ok := mergeGroupPullRequestNumber(githubActivityStringValue(payload, "merge_group", "head_ref"), message)
 	if !ok {
 		logging.Warnf("github merge_group ignored: unable to extract pull request number from merge_group head_commit.message")
 		return nil
@@ -2167,7 +2187,8 @@ func (h *Handlers) RequestCompanyAllowlistV2(w http.ResponseWriter, r *http.Requ
 	subject := fmt.Sprintf("EasyCLA: Request to Authorize %s for %s", userName, projectName)
 	corpURL := corporateCompanyURL(companyID)
 	companyStr := pythonCompanyString(company)
-	body := requestCompanyAllowlistBody(recipientNameVal, projectName, userName, userEmail, companyName, companyStr, messageVal, corpURL)
+	lensURL := orgLensLiveAccounts.lensURL(ctx, orgLensBase(ctx), getAttrString(company, "company_external_id"), projectID)
+	body := requestCompanyAllowlistBody(recipientNameVal, projectName, userName, userEmail, companyName, companyStr, messageVal, corpURL, lensURL)
 	body = appendEmailHelpSignOffContent(body, getAttrString(project, "version"))
 
 	svc, err := email.NewFromEnv(ctx)
@@ -2195,199 +2216,11 @@ func (h *Handlers) RequestCompanyAllowlistV2(w http.ResponseWriter, r *http.Requ
 	respond.JSON(w, http.StatusOK, nil)
 }
 
-// POST /v2/user/{user_id}/invite-company-admin
-// Python: cla/routes.py:709 invite_company_admin()
-// Calls: cla.controllers.user.invite_cla_manager
-
+// POST /v2/user/{user_id}/invite-company-admin - retired (lfx-self-serve-ops#1568): it had no caller left; stays registered for an explicit answer
 func (h *Handlers) InviteCompanyAdminV2(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if h.users == nil || h.projects == nil || h.companies == nil || h.companyInvites == nil || h.cclaAllowlistReqs == nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"server": "stores not configured"}})
-		return
-	}
-
-	contributorID := chi.URLParam(r, "user_id")
-	if _, err := uuid.Parse(contributorID); err != nil {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"user_id": "invalid uuid"}})
-		return
-	}
-
-	body, err := parseFlexibleParams(r)
-	if err != nil {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"body": "invalid json"}})
-		return
-	}
-
-	contributorName, hasContributorName := flexibleStringParam(r, body, "contributor_name")
-	contributorEmail, hasContributorEmail := flexibleStringParam(r, body, "contributor_email")
-	claManagerName, hasCLAManagerName := flexibleStringParam(r, body, "cla_manager_name")
-	claManagerEmail, hasCLAManagerEmail := flexibleStringParam(r, body, "cla_manager_email")
-	projectName, hasProjectName := flexibleStringParam(r, body, "project_name")
-	companyName, hasCompanyName := flexibleStringParam(r, body, "company_name")
-
-	missing := map[string]any{}
-	if !hasContributorName {
-		missing["contributor_name"] = "Contributor Name is missing from the request"
-	}
-	if !hasContributorEmail {
-		missing["contributor_email"] = "Contributor Email is missing from the request"
-	}
-	if !hasCLAManagerName {
-		missing["cla_manager_name"] = "CLA Manager Name is missing from the request"
-	}
-	if !hasCLAManagerEmail {
-		missing["cla_manager_email"] = "CLA Manager Email is missing from the request"
-	}
-	if !hasProjectName {
-		missing["project_name"] = "Project Name is missing from the request"
-	}
-	if !hasCompanyName {
-		missing["company_name"] = "Company Name is missing from the request"
-	}
-	if len(missing) > 0 {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": missing})
-		return
-	}
-	if !validEmailLikePython(contributorEmail) {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"contributor_email": "Invalid email address specified"}})
-		return
-	}
-	if !validEmailLikePython(claManagerEmail) {
-		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"cla_manager_email": "Invalid email address specified"}})
-		return
-	}
-
-	user, found, err := h.users.GetByID(ctx, contributorID)
-	if err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"user_id": err.Error()}})
-		return
-	}
-	if !found {
-		errStr := "User not found"
-		msg := fmt.Sprintf("unable to load user by id: %s for inviting company admin - error: %s", contributorID, errStr)
-		respond.JSON(w, http.StatusOK, map[string]any{"errors": map[string]any{"user_id": contributorID, "message": msg, "error": errStr}})
-		return
-	}
-
-	projects, err := h.projects.QueryByNameLower(ctx, projectName)
-	if err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"project_name": err.Error()}})
-		return
-	}
-	if len(projects) == 0 {
-		errStr := fmt.Sprintf("Project with name %s not found", projectName)
-		msg := fmt.Sprintf("unable to load project by name: %s for inviting company admin - error: %s", projectName, errStr)
-		respond.JSON(w, http.StatusOK, map[string]any{"errors": map[string]any{"project_name": projectName, "message": msg, "error": errStr}})
-		return
-	}
-	project := projects[0]
-	projectID := getAttrString(project, "project_id")
-
-	companies, err := h.companies.QueryByName(ctx, companyName)
-	if err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"company_name": err.Error()}})
-		return
-	}
-	var company map[string]types.AttributeValue
-	if len(companies) == 0 {
-		// Create a new company when absent (matches Python behavior).
-		newID := uuid.New().String()
-		now := formatPynamoDateTimeUTC(time.Now())
-		company = map[string]types.AttributeValue{
-			"company_id":    &types.AttributeValueMemberS{Value: newID},
-			"company_name":  &types.AttributeValueMemberS{Value: companyName},
-			"date_created":  &types.AttributeValueMemberS{Value: now},
-			"date_modified": &types.AttributeValueMemberS{Value: now},
-			"version":       &types.AttributeValueMemberS{Value: "v1"},
-		}
-		if err := h.companies.PutItem(ctx, company); err != nil {
-			respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"company": err.Error()}})
-			return
-		}
-	} else {
-		company = companies[0]
-	}
-	companyID := getAttrString(company, "company_id")
-
-	// Add LF username (or fallback to user_name) to company_acl.
-	username := strings.TrimSpace(getAttrString(user, "lf_username"))
-	if username == "" {
-		username = strings.TrimSpace(getAttrString(user, "user_name"))
-	}
-	if username != "" {
-		acl := getAttrStringSlice(company, "company_acl")
-		if !stringSliceContainsExact(acl, username) {
-			acl = append(acl, username)
-			company["company_acl"] = &types.AttributeValueMemberSS{Value: acl}
-			company["date_modified"] = &types.AttributeValueMemberS{Value: formatPynamoDateTimeUTC(time.Now())}
-			if err := h.companies.PutItem(ctx, company); err != nil {
-				respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"company": err.Error()}})
-				return
-			}
-		}
-	}
-
-	// Create CompanyInvite record (Python writes this before sending the email).
-	inviteID := uuid.New().String()
-	invNow := formatPynamoDateTimeUTC(time.Now())
-	inviteItem := map[string]types.AttributeValue{
-		"company_invite_id":    &types.AttributeValueMemberS{Value: inviteID},
-		"requested_company_id": &types.AttributeValueMemberS{Value: companyID},
-		"user_id":              &types.AttributeValueMemberS{Value: contributorID},
-		"date_created":         &types.AttributeValueMemberS{Value: invNow},
-		"date_modified":        &types.AttributeValueMemberS{Value: invNow},
-		"version":              &types.AttributeValueMemberS{Value: "v1"},
-	}
-	if err := h.companyInvites.PutItem(ctx, inviteItem); err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"company_invite": err.Error()}})
-		return
-	}
-
-	// Python: if contributor_name is None, use user.get_user_name().
-	if !hasContributorName {
-		if u := strings.TrimSpace(getAttrString(user, "user_name")); u != "" {
-			contributorName = u
-		}
-	}
-
-	logMsg := fmt.Sprintf("sent email to CLA Manager: %s with email %s for project %s and company %s to user %s with email %s", claManagerName, claManagerEmail, projectName, companyName, contributorName, contributorEmail)
-
-	if err := sendEmailToCLAManager(ctx, project, contributorName, contributorEmail, claManagerName, claManagerEmail, companyName, false); err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"server": err.Error()}})
-		return
-	}
-
-	// Create allowlist request record.
-	reqID := uuid.New().String()
-	now := formatPynamoDateTimeUTC(time.Now())
-	allowItem := map[string]types.AttributeValue{
-		"request_id":           &types.AttributeValueMemberS{Value: reqID},
-		"company_name":         &types.AttributeValueMemberS{Value: companyName},
-		"project_name":         &types.AttributeValueMemberS{Value: projectName},
-		"user_github_id":       &types.AttributeValueMemberS{Value: contributorID},
-		"user_github_username": &types.AttributeValueMemberS{Value: contributorName},
-		"user_emails":          &types.AttributeValueMemberSS{Value: []string{strings.ToLower(strings.TrimSpace(contributorEmail))}},
-		"request_status":       &types.AttributeValueMemberS{Value: "pending"},
-		"date_created":         &types.AttributeValueMemberS{Value: now},
-		"date_modified":        &types.AttributeValueMemberS{Value: now},
-		"version":              &types.AttributeValueMemberS{Value: "v1"},
-	}
-	if err := h.cclaAllowlistReqs.PutItem(ctx, allowItem); err != nil {
-		respond.JSON(w, http.StatusInternalServerError, map[string]any{"errors": map[string]any{"ccla_allowlist_request": err.Error()}})
-		return
-	}
-
-	h.putAuditEventBestEffort(ctx, auditEventInput{
-		EventType:        "InviteAdmin",
-		EventUserID:      contributorID,
-		EventProjectName: projectName,
-		EventCLAGroupID:  projectID,
-		EventData:        logMsg,
-		EventSummary:     logMsg,
-		ContainsPII:      true,
+	respond.JSON(w, http.StatusGone, respond.ErrorBody{
+		Message: "This endpoint has been retired. Use the EasyCLA v2 API instead: POST /v4/user/{userID}/invite-company-admin.",
 	})
-
-	respond.JSON(w, http.StatusOK, nil)
 }
 
 // POST /v2/user/{user_id}/request-company-ccla
@@ -2676,10 +2509,18 @@ func publicSignatureItem(item map[string]types.AttributeValue) map[string]interf
 // requestCompanyAllowlistBody renders the approval-request e-mail; the anonymous /v2 caller supplies the
 // recipient name, user name, user e-mail and message, so they are escaped (lfx-self-serve-ops#352); the stored
 // project and company strings are escaped the same way
-func requestCompanyAllowlistBody(recipientName, projectName, userName, userEmail, companyName, companyStr, message, corpURL string) string {
+func requestCompanyAllowlistBody(recipientName, projectName, userName, userEmail, companyName, companyStr, message, corpURL, lensURL string) string {
 	projectName, companyName, companyStr = emailField(projectName, 255), emailField(companyName, 255), emailField(companyStr, 1024)
 	userHTML := emailField(userName, 60)
 	msg := fmt.Sprintf("<p>%s included the following message in the request:</p><p>%s</p>", userHTML, emailField(message, 4000))
+	how := fmt.Sprintf(`<p>If you want to add them to the Approved List, please \
+<a href="%s" target="_blank">log into the EasyCLA Corporate \
+Console</a>, where you can approve this user's request by selecting the 'Manage Approved List' and adding the \
+contributor's email, the contributor's entire email domain, their GitHub ID or the entire GitHub Organization for the \
+repository. This will permit them to begin contributing to %s on behalf of %s.</p>`, corpURL, projectName, companyStr)
+	if lensURL != "" {
+		how = fmt.Sprintf(`<p>If you want to add them to the Approved List, please open <a href="%s" target="_blank">%s in the Organization lens</a>, where you can approve this user's request by adding the contributor's email, the contributor's entire email domain, their GitHub ID or the entire GitHub Organization for the repository to the approval list. This will permit them to begin contributing to %s on behalf of %s.</p>`, html.EscapeString(lensURL), projectName, projectName, companyStr)
+	}
 	return fmt.Sprintf(`
 <p>Hello %s,</p> \
 <p>This is a notification email from EasyCLA regarding the project %s.</p> \
@@ -2687,13 +2528,9 @@ func requestCompanyAllowlistBody(recipientName, projectName, userName, userEmail
 %s to the project %s. You are receiving this message as a CLA Manager from %s for \
 %s.</p> \
 %s \
-<p>If you want to add them to the Approved List, please \
-<a href="%s" target="_blank">log into the EasyCLA Corporate \
-Console</a>, where you can approve this user's request by selecting the 'Manage Approved List' and adding the \
-contributor's email, the contributor's entire email domain, their GitHub ID or the entire GitHub Organization for the \
-repository. This will permit them to begin contributing to %s on behalf of %s.</p> \
+%s \
 <p>If you are not certain whether to add them to the Approved List, please reach out to them directly to discuss.</p>
-`, emailField(recipientName, 60), projectName, userHTML, emailField(userEmail, 254), companyName, projectName, companyStr, projectName, msg, corpURL, projectName, companyStr)
+`, emailField(recipientName, 60), projectName, userHTML, emailField(userEmail, 254), companyName, projectName, companyStr, projectName, msg, how)
 }
 
 // emailField makes a caller-supplied string safe for the HTML e-mail body (lfx-self-serve-ops#352)
@@ -4370,14 +4207,29 @@ func (h *Handlers) sendCLAManagerEmailBestEffort(ctx context.Context, action str
 			managers = resp
 		}
 	}
-	managerList := make([]string, 0, len(managers))
-	for _, mgr := range managers {
-		managerList = append(managerList, fmt.Sprintf("%s <%s>", mgr["name"], mgr["email"]))
-	}
-	managerListStr := strings.Join(managerList, "-") + "\n"
-
 	subject := fmt.Sprintf("CLA: Access to Corporate CLA for Project %s", projectName)
 	action = strings.ToLower(strings.TrimSpace(action))
+	body := appendEmailHelpSignOffContent(claManagerAccessBody(action, lfid, projectName, companyName, managers), projectVersion)
+
+	svc, err := email.NewFromEnv(ctx)
+	if err != nil {
+		logging.Warnf("cla-manager email service init failed: %v", err)
+		return
+	}
+	if err := svc.Send(ctx, subject, body, []string{primaryEmail}); err != nil {
+		logging.Warnf("failed to send cla-manager %s email: %v", action, err)
+	}
+}
+
+// claManagerAccessBody builds the HTML body of the "CLA manager added / removed" e-mail; every value is escaped (lfx-self-serve-ops#1563)
+func claManagerAccessBody(action, lfid, projectName, companyName string, managers []map[string]any) string {
+	managerList := make([]string, 0, len(managers))
+	for _, mgr := range managers {
+		managerList = append(managerList, emailField(fmt.Sprintf("%s", mgr["name"]), 60)+" &lt;"+emailField(fmt.Sprintf("%s", mgr["email"]), 254)+"&gt;")
+	}
+	managerListStr := strings.Join(managerList, "-") + "\n"
+	lfid, projectName, companyName = emailField(lfid, 60), emailField(projectName, 255), emailField(companyName, 255)
+
 	var body string
 	if action == "removed" {
 		body = fmt.Sprintf(`
@@ -4398,17 +4250,7 @@ func (h *Handlers) sendCLAManagerEmailBestEffort(ctx context.Context, action str
     %s
     `, lfid, projectName, projectName, companyName, managerListStr)
 	}
-	body = "<p>" + strings.ReplaceAll(body, "\n", "<br>") + "</p>"
-	body = appendEmailHelpSignOffContent(body, projectVersion)
-
-	svc, err := email.NewFromEnv(ctx)
-	if err != nil {
-		logging.Warnf("cla-manager email service init failed: %v", err)
-		return
-	}
-	if err := svc.Send(ctx, subject, body, []string{primaryEmail}); err != nil {
-		logging.Warnf("failed to send cla-manager %s email: %v", action, err)
-	}
+	return "<p>" + strings.ReplaceAll(body, "\n", "<br>") + "</p>"
 }
 
 func (h *Handlers) GetClaManagersV1(w http.ResponseWriter, r *http.Request) {
@@ -8751,6 +8593,47 @@ func (h *Handlers) isUserApprovedByCCLASignature(ctx context.Context, user map[s
 	return false, nil
 }
 
+func activeCompanyCCLAs(items []map[string]types.AttributeValue) []map[string]types.AttributeValue {
+	matches := make([]map[string]types.AttributeValue, 0, 1)
+	for _, it := range items {
+		if strings.ToLower(strings.TrimSpace(getAttrString(it, "signature_reference_type"))) != "company" {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(getAttrString(it, "signature_type"))) != "ccla" {
+			continue
+		}
+		if _, ok := it["signature_user_ccla_company_id"]; ok {
+			continue
+		}
+		if av, ok := it["signature_signed"].(*types.AttributeValueMemberBOOL); !ok || !av.Value {
+			continue
+		}
+		if av, ok := it["signature_approved"].(*types.AttributeValueMemberBOOL); !ok || !av.Value {
+			continue
+		}
+		matches = append(matches, it)
+	}
+	return matches
+}
+
+// siblingCompanyWithCCLA returns the first other company row for which lookup finds an active CCLA.
+func siblingCompanyWithCCLA(rows []map[string]types.AttributeValue, companyID string, lookup func(companyID string) ([]map[string]types.AttributeValue, error)) (map[string]types.AttributeValue, []map[string]types.AttributeValue, error) {
+	for _, row := range rows {
+		rowID := getAttrString(row, "company_id")
+		if rowID == "" || rowID == companyID {
+			continue
+		}
+		items, err := lookup(rowID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if matches := activeCompanyCCLAs(items); len(matches) > 0 {
+			return row, matches, nil
+		}
+	}
+	return nil, nil, nil
+}
+
 // employeeSignaturePrecheck loads project/company/user, ensures the user is affiliated with the company,
 // validates the company CCLA exists, and checks allowlist approval.
 
@@ -8775,6 +8658,7 @@ func (h *Handlers) employeeSignaturePrecheck(ctx context.Context, projectID, com
 	// looks companies up by SFID): use the parent row when one exists, otherwise the organization
 	// simply has no CCLA yet
 	rowless := false
+	companyRef := companyID
 	if !found && isSalesforceID(companyID) {
 		company, found, err = h.companies.QueryByExternalID(ctx, companyID)
 		if err != nil {
@@ -8833,6 +8717,21 @@ func (h *Handlers) employeeSignaturePrecheck(ctx context.Context, projectID, com
 			continue
 		}
 		matches = append(matches, it)
+	}
+	if len(matches) == 0 && companyRef != companyID {
+		rows, rowsErr := h.companies.QueryAllByExternalID(ctx, companyRef)
+		if rowsErr != nil {
+			return nil, nil, nil, nil, nil, rowsErr
+		}
+		sibling, siblingMatches, siblingErr := siblingCompanyWithCCLA(rows, companyID, func(id string) ([]map[string]types.AttributeValue, error) {
+			return h.signatures.QueryByProjectAndReference(ctx, projectID, id)
+		})
+		if siblingErr != nil {
+			return nil, nil, nil, nil, nil, siblingErr
+		}
+		if sibling != nil {
+			company, companyID, matches = sibling, getAttrString(sibling, "company_id"), siblingMatches
+		}
 	}
 
 	companyName := getAttrString(company, "company_name")
@@ -9027,7 +8926,7 @@ func (h *Handlers) checkCompanyCompliance(ctx context.Context, company map[strin
 	}
 
 	// Fetch organization details from Salesforce to resolve the domain.
-	org, err := h.salesforce.GetOrganization(ctx, companyExternalID)
+	org, err := screeningOrganization(ctx, orgReads, orgLensLiveAccounts, h.salesforce, companyExternalID)
 	if err != nil {
 		logging.Warnf("failed to get organization %s: %v", companyExternalID, err)
 		if h.sssRequired {
@@ -10755,7 +10654,7 @@ func (h *Handlers) CreateGerritInstanceV1(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	validatedURL, err := validateURL(req.GerritURL)
+	validatedURL, err := validateGerritURL(req.GerritURL)
 	if err != nil {
 		respond.JSON(w, http.StatusBadRequest, map[string]any{"errors": map[string]any{"gerrit_url": err.Error()}})
 		return
@@ -10925,9 +10824,9 @@ func (h *Handlers) GetAgreementHtmlV2(w http.ResponseWriter, r *http.Request) {
 
 	consoleURL := ""
 	if projVersion == "v2" {
-		consoleURL = fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleV2, projectID, contractType, gerritURL)
+		consoleURL = gerritConsoleURL(consoleV2, projectID, contractType, gerritURL)
 	} else {
-		consoleURL = fmt.Sprintf("https://%s/#/cla/gerrit/project/%s/%s?redirect=%s", consoleV1, projectID, contractType, gerritURL)
+		consoleURL = gerritConsoleURL(consoleV1, projectID, contractType, gerritURL)
 	}
 
 	var contractTypeTitle string

@@ -129,17 +129,21 @@ func TestGetCompanyProjectCLAServesTheVirtualCompany(t *testing.T) {
 		companyID       *string
 		wantEntityID    string
 		wantResolveCall bool
+		wantSiblingRead bool
 	}{
-		{"no row: virtual unsigned entry", nil, &utils.CompanyNotFound{CompanySFID: virtualSFID}, nil, virtualSFID, true},
-		{"no row, filtered by the SFID itself", nil, &utils.CompanyNotFound{CompanySFID: virtualSFID}, utils.StringRef(virtualSFID), virtualSFID, true},
-		{"persisted row, filtered by the SFID itself", []*v1Models.Company{persisted}, nil, utils.StringRef(virtualSFID), virtualCompanyID, false},
-		{"persisted row, filtered by its company id", []*v1Models.Company{persisted}, nil, utils.StringRef(virtualCompanyID), virtualCompanyID, false},
+		{"no row: virtual unsigned entry", nil, &utils.CompanyNotFound{CompanySFID: virtualSFID}, nil, virtualSFID, true, false},
+		{"no row, filtered by the SFID itself", nil, &utils.CompanyNotFound{CompanySFID: virtualSFID}, utils.StringRef(virtualSFID), virtualSFID, true, false},
+		{"persisted row, filtered by the SFID itself", []*v1Models.Company{persisted}, nil, utils.StringRef(virtualSFID), virtualCompanyID, false, true},
+		{"persisted row, filtered by its company id", []*v1Models.Company{persisted}, nil, utils.StringRef(virtualCompanyID), virtualCompanyID, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			defer ctrl.Finish()
 			companyRepo := mock_company.NewMockIRepository(ctrl)
 			companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), virtualSFID, false).Return(tc.rows, tc.rowsErr)
+			if tc.wantSiblingRead {
+				companyRepo.EXPECT().GetCompaniesByExternalID(gomock.Any(), virtualSFID, true).Return(tc.rows, nil)
+			}
 			v1Service := mock_company.NewMockIService(ctrl)
 			if tc.wantResolveCall {
 				v1Service.EXPECT().ResolveCompany(gomock.Any(), virtualSFID).Return(company.VirtualCompany(virtualSFID, "Acme"), nil)

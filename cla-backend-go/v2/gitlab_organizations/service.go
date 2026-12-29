@@ -570,7 +570,7 @@ func (s *Service) toGitLabProjectOrganizationList(ctx context.Context, dbModels 
 
 		log.WithFields(f).Debugf("loading GitLab organization by organization ID: %s", org.OrganizationID)
 		orgDetailed, orgErr := s.repo.GetGitLabOrganization(ctx, org.OrganizationID)
-		if orgErr != nil {
+		if orgErr != nil || orgDetailed == nil {
 			log.WithFields(f).Errorf("fetching gitlab org failed : %s : %v", org.OrganizationID, orgErr)
 			continue
 		}
@@ -731,6 +731,9 @@ func (s *Service) UpdateGitLabOrganizationAuth(ctx context.Context, gitLabOrgani
 			updatedOrgDBModel, getErr := s.repo.GetGitLabOrganization(ctx, gitLabOrganizationID)
 			if getErr != nil {
 				return getErr
+			}
+			if updatedOrgDBModel == nil {
+				return fmt.Errorf("gitlab organization not found: %s", gitLabOrganizationID)
 			}
 
 			log.WithFields(f).Debugf("adding GitLab repositories for this group/organization")

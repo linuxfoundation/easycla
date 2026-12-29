@@ -66,6 +66,8 @@ type Config struct {
 	CorporateConsoleURL   string `json:"corporateConsoleURL"`
 	CorporateConsoleV2URL string `json:"corporateConsoleV2URL"`
 
+	OrgLensURL string `json:"orgLensURL"`
+
 	CLAContributorv2Base string `json:"cla-contributor-v2-base"`
 	ClaAPIV4Base         string `json:"cla_api_v4_base"`
 
@@ -89,6 +91,9 @@ type Config struct {
 
 	// AcsAPIKey is api key of the acs
 	AcsAPIKey string `json:"acs_api_key"`
+
+	// ACSDirectCLARolesEnabled switches CLA-role operations to ACS independently of company creation.
+	ACSDirectCLARolesEnabled bool `json:"acs_direct_cla_roles_enabled"`
 
 	// LFXPortalURL is url of the LFX UI for the particular environment
 	LFXPortalURL string `json:"lfx_portal_url"`
@@ -121,12 +126,23 @@ type MemberService struct {
 	CLAAdminsEnabled bool `json:"cla_admins_enabled"`
 	// CLAAdminsFlagError is why that flag could not be read or parsed (runtime only); only the publisher paths act on it
 	CLAAdminsFlagError string `json:"-"`
+	// CreateCompanyEnabled (cla-member-service-create-company-enabled-{stage} = true) creates v4 companies through
+	// member-service find-or-create (lfx-self-serve#4992); off, missing or unreadable keeps the Organization Service path
+	CreateCompanyEnabled bool `json:"create_company_enabled"`
+	// ReadOrgEnabled (cla-member-service-read-org-enabled-{stage} = true) reads organizations from member-service
+	// (lfx-self-serve#6693); off, missing or unreadable keeps the Organization Service path
+	ReadOrgEnabled bool `json:"read_org_enabled"`
+	// CatalogueSearchEnabled (cla-catalogue-search-enabled-{stage} = true) searches organizations in the Salesforce B2B
+	// catalogue (lfx-self-serve#3795); off, missing or unreadable keeps the Organization Service path
+	CatalogueSearchEnabled bool `json:"catalogue_search_enabled"`
 }
 
 // SelfServe holds the LFX Self Serve trusted-caller configuration: the Auth0 azp (client ID)
 // values whose caller-supplied identity list the My CLAs endpoints accept as authorized
 type SelfServe struct {
 	TrustedClientIDs []string `json:"trusted_client_ids"`
+	// FirstManagerClientIDs are the Auth0 azp values allowed to add the first CLA Manager to a CCLA with none
+	FirstManagerClientIDs []string `json:"first_manager_client_ids"`
 }
 
 // Auth0 model

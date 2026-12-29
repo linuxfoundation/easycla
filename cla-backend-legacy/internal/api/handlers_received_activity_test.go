@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha1" // #nosec G505 - GitHub's legacy X-Hub-Signature header is sha1
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,13 +21,18 @@ import (
 
 // recordingV4Transport stands in for the v4 backend and counts trigger calls.
 type recordingV4Transport struct {
-	calls int32
-	paths []string
+	calls  int32
+	paths  []string
+	bodies []string
 }
 
 func (t *recordingV4Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	atomic.AddInt32(&t.calls, 1)
 	t.paths = append(t.paths, req.URL.RequestURI())
+	if req.Body != nil {
+		body, _ := io.ReadAll(req.Body)
+		t.bodies = append(t.bodies, string(body))
+	}
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -121,6 +127,26 @@ func TestReceivedActivityV2RequiresWebhookSignature(t *testing.T) {
 		}
 		if n := atomic.LoadInt32(&transport.calls); n != 1 {
 			t.Fatalf("v4 trigger calls = %d, want 1 (%v)", n, transport.paths)
+		}
+	})
+
+	// lfx-self-serve-ops#1600: the pull request of a merge group is the one GitHub names in the queue branch, not the one a commit message names
+	t.Run("merge_group pull request number comes from the queue branch", func(t *testing.T) {
+		const group = `{"action":"checks_requested","installation":{"id":1001},"repository":{"id":2002},"merge_group":{"head_sha":"89abcdef0123456789abcdef0123456789abcdef","head_ref":%q,"head_commit":{"message":"Merge pull request #42 from a/b (#99)"}}}`
+		for headRef, want := range map[string]string{
+			"refs/heads/gh-readonly-queue/main/pr-99-89abcdef0123456789abcdef0123456789abcdef":        "99",
+			"refs/heads/gh-readonly-queue/release/1.2/pr-99-89abcdef0123456789abcdef0123456789abcdef": "99",
+			"refs/heads/main": "42",
+			"":                "42",
+		} {
+			body := []byte(fmt.Sprintf(group, headRef))
+			rec, transport := do(t, "github", body, map[string]string{"X-Hub-Signature": sha1Signature(secret, body)})
+			if rec.Code != http.StatusOK || len(transport.bodies) != 1 {
+				t.Fatalf("head_ref %q: status = %d, v4 calls = %v", headRef, rec.Code, transport.paths)
+			}
+			if !strings.Contains(transport.bodies[0], `"change_request_id":"`+want+`"`) {
+				t.Errorf("head_ref %q: v4 trigger body = %s, want pull request %s", headRef, transport.bodies[0], want)
+			}
 		}
 	})
 

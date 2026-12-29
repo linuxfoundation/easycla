@@ -39,6 +39,7 @@ import (
 	v2AcsService "github.com/linuxfoundation/easycla/cla-backend-go/v2/acs-service"
 	v2Company "github.com/linuxfoundation/easycla/cla-backend-go/v2/company"
 	v2OrgService "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
+	orgModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 	v2ProjectService "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service"
 	v2UserService "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 	v2UserModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service/models"
@@ -51,6 +52,8 @@ var (
 	ErrCLAUserNotFound = errors.New("cla user not found")
 	//ErrLFXUserNotFound when user-service fails to find user
 	ErrLFXUserNotFound = errors.New("lfx user not found")
+	// ErrCLADependencyFailed reports an upstream CLA manager dependency failure.
+	ErrCLADependencyFailed = errors.New("CLA manager operation is temporarily unavailable")
 	//ErrNoLFID thrown when users dont have an LFID
 	ErrNoLFID = errors.New("user has no LF Login")
 	//ErrNoOrgAdmins when No admins found for organization
@@ -73,6 +76,15 @@ var (
 
 const pendingRequestStatus = "pending"
 
+// Refusal messages carry no address or name: they reach logs and the caller alike
+const (
+	userNeedsUsernameMsg            = "user needs to update account with username"
+	userHasNoLFLoginMsg             = "user has no LF Login account. User can be added as CLA Manager after LF Login is created"
+	userLookupFailedMsg             = "unable to look up the user in the user service"
+	initialSignatureLookupFailedMsg = "unable to look up the signed corporate CLA"
+	initialACLLookupFailedMsg       = "unable to read the CLA Managers stored on the corporate CLA"
+)
+
 const (
 	// used for filtering when fetching contributor email
 	excludedNoReplyEmails = "noreply.github.com"
@@ -94,6 +106,7 @@ type service struct {
 // Service interface
 type Service interface {
 	CreateCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams, authUsername string) (*models.CompanyClaManager, *models.ErrorResponse)
+	CreateInitialCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse)
 	DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse
 	InviteCompanyAdmin(ctx context.Context, contactAdmin bool, companyID string, projectID string, userEmail string, name string, contributor *v1User.User, pullRequestURL string) ([]*models.ClaManagerDesignee, error)
 	CreateCLAManagerDesignee(ctx context.Context, companyID string, projectID string, userEmail string) (*models.ClaManagerDesignee, error)
@@ -145,7 +158,6 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 		"companyID":      params.CompanyID,
 		"authUsername":   authUsername,
 		"xUserName":      params.XUSERNAME,
-		"xEmail":         params.XEMAIL,
 	}
 
 	// Search for Company by internal ID
@@ -180,20 +192,27 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 		msg := fmt.Sprintf("Failed to get Lfx User with username : %s ", authUsername)
 		log.WithFields(f).Warn(msg)
 	}
-	user, userErr := userServiceClient.SearchUsersByEmail(params.Body.UserEmail.String())
+	user, userErr := userServiceClient.SearchUsersByEmailContext(ctx, params.Body.UserEmail.String())
 
 	// Check for potential user with no username
 	if user != nil && user.Username == "" {
-		msg := fmt.Sprintf("User %s needs to update account with username", params.Body.UserEmail.String())
 		return nil, &models.ErrorResponse{
-			Message: msg,
+			Message: userNeedsUsernameMsg,
 			Code:    "400",
 		}
 	}
 
+	if userErr != nil && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+		log.WithFields(f).WithError(userErr).Warn(userLookupFailedMsg)
+		return nil, &models.ErrorResponse{
+			Message: userLookupFailedMsg,
+			Code:    InternalServerError,
+		}
+	}
+
 	if userErr != nil {
-		msg := fmt.Sprintf("User %s has no LF Login account. User can be added as CLA Manager after LF Login is created", params.Body.UserEmail.String())
-		log.WithFields(f).Warn(msg)
+		msg := userHasNoLFLoginMsg
+		log.WithFields(f).WithError(userErr).Warn(msg)
 		return nil, &models.ErrorResponse{
 			Message: msg,
 			Code:    "400",
@@ -258,6 +277,49 @@ func (s *service) CreateCLAManager(ctx context.Context, authUser *auth.User, cla
 	return claCompanyManager, nil
 }
 
+// CreateInitialCLAManager adds the first CLA Manager to a signed CCLA whose stored ACL is empty. Call it only
+// after the handler has verified a trusted caller: no CLA Manager exists to approve the addition, so the
+// caller's own company edit check is the only authorization.
+func (s *service) CreateInitialCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.CreateCLAManagerParams) (*models.CompanyClaManager, *models.ErrorResponse) {
+	f := logrus.Fields{
+		"functionName":   "cla_manager.service.CreateInitialCLAManager",
+		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
+		"companyID":      params.CompanyID,
+		"projectSFID":    params.ProjectSFID,
+		"claGroupID":     claGroupID,
+	}
+
+	signed := true
+	approved := true
+	pageSize := int64(5)
+	sigModel, sigErr := s.signatureService.GetProjectCompanySignature(ctx, params.CompanyID, claGroupID, &signed, &approved, nil, &pageSize)
+	if sigErr != nil {
+		log.WithFields(f).WithError(sigErr).Warn(initialSignatureLookupFailedMsg)
+		return nil, &models.ErrorResponse{Message: initialSignatureLookupFailedMsg, Code: InternalServerError}
+	}
+	if sigModel == nil {
+		msg := fmt.Sprintf("no signed corporate CLA found for company %s and project %s", params.CompanyID, params.ProjectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: BadRequest}
+	}
+	f["signatureID"] = sigModel.SignatureID
+
+	// The stored list, not sigModel.SignatureACL: loading drops entries whose user no longer resolves, so a
+	// CCLA whose managers cannot be looked up would read as having none
+	storedACL, aclErr := s.signatureService.GetSignatureACL(ctx, sigModel.SignatureID)
+	if aclErr != nil {
+		log.WithFields(f).WithError(aclErr).Warn(initialACLLookupFailedMsg)
+		return nil, &models.ErrorResponse{Message: initialACLLookupFailedMsg, Code: InternalServerError}
+	}
+	if len(storedACL) > 0 {
+		msg := fmt.Sprintf("corporate CLA for project %s already has CLA managers", params.ProjectSFID)
+		log.WithFields(f).Warn(msg)
+		return nil, &models.ErrorResponse{Message: msg, Code: Conflict}
+	}
+
+	return s.CreateCLAManager(ctx, authUser, claGroupID, params, authUser.UserName)
+}
+
 func (s *service) DeleteCLAManager(ctx context.Context, authUser *auth.User, claGroupID string, params cla_manager.DeleteCLAManagerParams) *models.ErrorResponse {
 	f := logrus.Fields{
 		"functionName":   "cla_manager.service.DeleteCLAManager",
@@ -313,6 +375,12 @@ func (s *service) CreateCLAManagerDesignee(ctx context.Context, companyID string
 		"userEmail":      userEmail,
 	}
 
+	direct := v2AcsService.DirectCLARolesEnabled()
+	if direct && strings.TrimSpace(userEmail) == "" {
+		log.WithFields(f).Warn(v2UserService.ErrEmailRequired)
+		return nil, v2UserService.ErrEmailRequired
+	}
+
 	// integrate user,acs,org and project services
 	acServiceClient := v2AcsService.GetClient()
 	orgClient := v2OrgService.GetClient()
@@ -341,32 +409,40 @@ func (s *service) CreateCLAManagerDesignee(ctx context.Context, companyID string
 		return nil, ErrProjectSigned
 	}
 
-	userService := v2UserService.GetClient()
 	log.WithFields(f).Debug("searching user in user service...")
 	// This routine is taking 24-29 seconds when running locally -> User service in DEV
 	//lfxUser, userErr := userService.SearchUserByEmail(userEmail)
 	// This routine is taking 4 seconds when running locally -> User service in DEV
-	lfxUser, userErr := userService.SearchUsersByEmail(userEmail)
+	lfxUser, userErr := searchCLADesigneeByEmail(ctx, userEmail)
 	if userErr != nil {
 		log.WithFields(f).Debugf("Failed to get user by email: %s, error: %+v", userEmail, userErr)
+		if direct && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+			return nil, userErr
+		}
 		return nil, ErrLFXUserNotFound
+	}
+	if direct && (lfxUser == nil || strings.TrimSpace(lfxUser.Username) == "") {
+		log.WithField(utils.XREQUESTID, ctx.Value(utils.XREQUESTID)).Warn(ErrNoLFID)
+		return nil, ErrNoLFID
 	}
 
 	log.WithFields(f).Debugf("user found: %+v", lfxUser)
 
-	log.WithFields(f).Debugf("checking if user has %s role scope...", utils.CLADesigneeRole)
-	// Check if user is already CLA Manager designee of project|organization scope
-	hasRoleScope, hasRoleScopeErr := orgClient.IsUserHaveRoleScope(ctx, utils.CLADesigneeRole, lfxUser.ID, v1CompanyModel.CompanyExternalID, projectSFID)
-	if hasRoleScopeErr != nil {
-		// Skip 404 for ListOrgUsrServiceScopes endpoint
-		if _, ok := hasRoleScopeErr.(*organizations.ListOrgUsrServiceScopesNotFound); !ok {
-			log.WithFields(f).Debugf("Failed to check roleScope: %s for user: %s", utils.CLADesigneeRole, lfxUser.Username)
-			return nil, hasRoleScopeErr
+	if !direct {
+		log.WithFields(f).Debugf("checking if user has %s role scope...", utils.CLADesigneeRole)
+		// Check if user is already CLA Manager designee of project|organization scope
+		hasRoleScope, hasRoleScopeErr := orgClient.IsCLAUserHaveRoleScope(ctx, utils.CLADesigneeRole, lfxUser.ID, lfxUser.Username, v1CompanyModel.CompanyExternalID, projectSFID)
+		if hasRoleScopeErr != nil {
+			// Skip 404 for ListOrgUsrServiceScopes endpoint
+			if _, ok := hasRoleScopeErr.(*organizations.ListOrgUsrServiceScopesNotFound); !ok {
+				log.WithFields(f).Debugf("Failed to check roleScope: %s for user: %s", utils.CLADesigneeRole, lfxUser.Username)
+				return nil, hasRoleScopeErr
+			}
 		}
-	}
-	if hasRoleScope {
-		// this is fine...just return with value...
-		log.WithFields(f).Debugf("User already has role scope: %s", utils.CLADesigneeRole)
+		if hasRoleScope {
+			// this is fine...just return with value...
+			log.WithFields(f).Debugf("User already has role scope: %s", utils.CLADesigneeRole)
+		}
 	}
 
 	log.WithFields(f).Debug("loading project by SFID...")
@@ -385,8 +461,11 @@ func (s *service) CreateCLAManagerDesignee(ctx context.Context, companyID string
 
 	log.WithFields(f).Debugf("creating user role organization scope for user: %s, with role: %s with role ID: %s using project|org: %s|%s...",
 		userEmail, utils.CLADesigneeRole, roleID, projectSFID, v1CompanyModel.CompanyExternalID)
-	scopeErr := orgClient.CreateOrgUserRoleOrgScopeProjectOrg(ctx, userEmail, projectSFID, v1CompanyModel.CompanyExternalID, roleID)
+	scopeErr := orgClient.CreateCLAUserRoleScope(ctx, userEmail, lfxUser.Username, projectSFID, v1CompanyModel.CompanyExternalID, roleID)
 	if scopeErr != nil {
+		if direct {
+			return nil, fmt.Errorf("%w: ACS grant: %w", ErrCLADependencyFailed, scopeErr)
+		}
 		// Ignore conflict - role has already been assigned - otherwise, return error
 		if _, ok := scopeErr.(*organizations.CreateOrgUsrRoleScopesConflict); !ok {
 			log.Warn(fmt.Sprintf("problem creating projectOrg scope for email: %s , projectSFID: %s, companySFID: %s", userEmail, projectSFID, v1CompanyModel.CompanyExternalID))
@@ -405,10 +484,12 @@ func (s *service) CreateCLAManagerDesignee(ctx context.Context, companyID string
 	} else {
 		log.WithFields(f).Debugf("creating contact role organization scope for user: %s, with role: %s with role ID: %s using org: %s...",
 			userEmail, utils.ContactRole, contactRoleID, v1CompanyModel.CompanyExternalID)
-		contactScopeErr := orgClient.CreateOrgUserRoleOrgScope(ctx, userEmail, v1CompanyModel.CompanyExternalID, contactRoleID)
+		contactScopeErr := orgClient.CreateCLAOrgUserRoleScope(ctx, userEmail, lfxUser.Username, v1CompanyModel.CompanyExternalID, contactRoleID)
 		if contactScopeErr != nil {
 			// Ignore conflict - role has already been assigned - otherwise, log error but don't fail
-			if _, ok := contactScopeErr.(*organizations.CreateOrgUsrRoleScopesConflict); !ok {
+			if v2AcsService.DirectCLARolesEnabled() {
+				log.WithField(utils.XREQUESTID, ctx.Value(utils.XREQUESTID)).Warn("unable to create the contact grant - continuing without contact role")
+			} else if _, ok := contactScopeErr.(*organizations.CreateOrgUsrRoleScopesConflict); !ok {
 				log.WithFields(f).Warnf("problem creating contact role org scope for email: %s, companySFID: %s, error: %+v - continuing without contact role", userEmail, v1CompanyModel.CompanyExternalID, contactScopeErr)
 			} else {
 				log.WithFields(f).Debugf("contact role already assigned for user: %s, companySFID: %s", userEmail, v1CompanyModel.CompanyExternalID)
@@ -475,6 +556,19 @@ func (s *service) IsCLAManagerDesignee(ctx context.Context, companySFID, claGrou
 		return nil, pcgErr
 	}
 
+	if v2AcsService.DirectCLARolesEnabled() && len(pcgs) > 0 {
+		projectSFIDs := make([]string, 0, len(pcgs))
+		for _, pcg := range pcgs {
+			projectSFIDs = append(projectSFIDs, pcg.ProjectSFID)
+		}
+		hasRole, err := v2AcsService.GetClient().HasAnyProjectRole(ctx, companySFID, projectSFIDs, utils.CLADesigneeRole, user.Username)
+		if err != nil {
+			log.WithFields(f).WithError(err).Warn("unable to check CLA manager designee grants")
+			return nil, err
+		}
+		return &models.UserRoleStatus{HasRole: &hasRole, LfUsername: userLFID}, nil
+	}
+
 	orgClient := v2OrgService.GetClient()
 	//default to false
 	var hasRole = false
@@ -501,7 +595,7 @@ func (s *service) IsCLAManagerDesignee(ctx context.Context, companySFID, claGrou
 				defer swg.Done()
 				var output result
 				log.WithFields(f).Debugf("Checking role status for projectSFID: %s", pcg.ProjectSFID)
-				hasProjectLevelRole, roleErr := orgClient.IsUserHaveRoleScope(ctx, utils.CLADesigneeRole, user.ID, companySFID, pcg.ProjectSFID)
+				hasProjectLevelRole, roleErr := orgClient.IsCLAUserHaveRoleScope(ctx, utils.CLADesigneeRole, user.ID, user.Username, companySFID, pcg.ProjectSFID)
 				if roleErr != nil {
 					log.WithFields(f).Debugf("problem getting role:%s for user and project: %s ", utils.CLADesigneeRole, pcg.ProjectSFID)
 					output = result{
@@ -564,6 +658,11 @@ func (s *service) CreateCLAManagerDesigneeByGroup(ctx context.Context, params cl
 		"claGroupID":     params.ClaGroupID,
 		"companyID":      params.CompanyID,
 		"userEmail":      params.Body.UserEmail.String(),
+	}
+
+	if v2AcsService.DirectCLARolesEnabled() && strings.TrimSpace(params.Body.UserEmail.String()) == "" {
+		log.WithFields(f).Warn(v2UserService.ErrEmailRequired)
+		return nil, v2UserService.ErrEmailRequired.Error(), v2UserService.ErrEmailRequired
 	}
 
 	var designeeScopes []*models.ClaManagerDesignee
@@ -651,6 +750,12 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 		"authUserEmail":  authUser.Email,
 	}
 
+	direct := !contactAdmin && v2AcsService.DirectCLARolesEnabled()
+	if direct && strings.TrimSpace(userEmail) == "" {
+		log.WithFields(f).Warn(v2UserService.ErrEmailRequired)
+		return nil, v2UserService.ErrEmailRequired
+	}
+
 	orgService := v2OrgService.GetClient()
 	userService := v2UserService.GetClient()
 
@@ -695,7 +800,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 	if contactAdmin {
 		log.WithFields(f).Debug("sending email to company Admin")
 		log.WithFields(f).Debug("querying user admin scopes...")
-		scopes, listScopeErr := orgService.ListOrgUserAdminScopes(ctx, v1CompanyModel.CompanyExternalID, nil)
+		scopes, listScopeErr := orgService.ListCLAOrgUserAdminScopes(ctx, v1CompanyModel.CompanyExternalID)
 		if listScopeErr != nil {
 			msg := fmt.Sprintf("EasyCLA - 400 Bad Request - Admin lookup error for organisation SFID: %s, error: %+v ",
 				v1CompanyModel.CompanyExternalID, listScopeErr)
@@ -713,7 +818,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 		for _, admin := range scopes.Userroles {
 			log.WithFields(f).Debugf("sending email to organization admin: %+v", admin)
 
-			adminUser, adminErr := userService.GetUser(admin.Contact.ID)
+			adminUser, adminErr := orgAdminUser(ctx, userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -724,6 +829,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 					adminEmail:  userService.GetPrimaryEmail(adminUser),
 					adminName:   admin.Contact.Name,
 					companyName: v1CompanyModel.CompanyName,
+					companySFID: v1CompanyModel.CompanyExternalID,
 					projectName: projectSF.Name,
 					projectSFID: projectSF.ID,
 					senderName:  authUser.UserName,
@@ -750,7 +856,10 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 	// This routine is taking 24-29 seconds when running locally -> User service in DEV
 	//lfxUser, userErr := userService.SearchUserByEmail(userEmail)
 	// This routine is taking 4 seconds when running locally -> User service in DEV
-	lfxUser, userErr := userService.SearchUsersByEmail(userEmail)
+	lfxUser, userErr := searchCLADesigneeByEmail(ctx, userEmail)
+	if direct && userErr != nil && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+		return nil, userErr
+	}
 	if userErr != nil {
 		msg := fmt.Sprintf("User: %s does not have an LF Login", userEmail)
 		log.WithFields(f).Warn(msg)
@@ -806,6 +915,7 @@ func (s *service) CreateCLAManagerRequest(ctx context.Context, contactAdmin bool
 	designeeName := fmt.Sprintf("%s %s", lfxUser.FirstName, lfxUser.LastName)
 	s.SendEmailToCLAManagerDesigneeCorporate(ctx, ToCLAManagerDesigneeCorporateModel{
 		companyName:   v1CompanyModel.CompanyName,
+		companySFID:   v1CompanyModel.CompanyExternalID,
 		projectSFID:   projectSF.ID,
 		projectName:   projectSF.Name,
 		designeeEmail: userEmail,
@@ -868,6 +978,12 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 		"pullRequestURL": pullRequestURL,
 	}
 
+	direct := !contactAdmin && v2AcsService.DirectCLARolesEnabled()
+	if direct && strings.TrimSpace(userEmail) == "" {
+		log.WithFields(f).Warn(v2UserService.ErrEmailRequired)
+		return nil, v2UserService.ErrEmailRequired
+	}
+
 	orgService := v2OrgService.GetClient()
 	projectService := v2ProjectService.GetClient()
 	userService := v2UserService.GetClient()
@@ -914,8 +1030,19 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 		return nil, ErrCLACompanyNotFound
 	}
 
-	organization, orgErr := orgService.GetOrganization(ctx, companyModel.CompanyExternalID)
+	var organization *orgModels.Organization
+	var orgErr error
+	if contactAdmin && !v2AcsService.DirectCLARolesEnabled() && !v2OrgService.CatalogueReadsEnabled() {
+		organization, orgErr = orgService.ReadOrganization(ctx, companyModel.CompanyExternalID)
+	} else {
+		organization, orgErr = orgService.GetOrganizationForCLA(ctx, companyModel.CompanyExternalID, companyModel.CompanyName)
+	}
 	if orgErr != nil {
+		var notFound *organizations.GetOrgNotFound
+		if contactAdmin && errors.As(orgErr, &notFound) {
+			log.WithFields(f).Warn(ErrNoOrgAdmins)
+			return nil, ErrNoOrgAdmins
+		}
 		msg := fmt.Sprintf("Problem getting company by ID: %s ", companyID)
 		log.Warn(msg)
 		return nil, orgErr
@@ -958,11 +1085,19 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 	// Check if sending cla manager request to company admin
 	if contactAdmin {
 		log.Debugf("Sending email to company Admin")
-		scopes, listScopeErr := orgService.ListOrgUserAdminScopes(ctx, companyModel.CompanyExternalID, nil)
+		scopes, listScopeErr := orgService.ListCLAOrgUserAdminScopes(ctx, companyModel.CompanyExternalID)
 		if listScopeErr != nil {
 			msg := fmt.Sprintf("Admin lookup error for organisation SFID: %s ", companyModel.CompanyExternalID)
 			log.WithFields(f).Warn(msg)
+			var notFound *organizations.ListOrgUsrAdminScopesNotFound
+			if errors.As(listScopeErr, &notFound) {
+				return nil, ErrNoOrgAdmins
+			}
 			return nil, listScopeErr
+		}
+		if len(scopes.Userroles) == 0 {
+			log.WithFields(f).Warn(ErrNoOrgAdmins)
+			return nil, ErrNoOrgAdmins
 		}
 		// Search for Easy CLA User
 		log.Debugf("Getting user by ID: %s", contributor.UserID)
@@ -977,7 +1112,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 			// Email details are masked so an extra query to get user details is used
 			log.WithFields(f).Debugf("Getting email for user with ID: %s ", admin.Contact.ID)
 
-			adminUser, adminErr := userService.GetUser(admin.Contact.ID)
+			adminUser, adminErr := orgAdminUser(ctx, userService, admin.Contact)
 			if adminErr != nil {
 				msg := fmt.Sprintf("Failed to get user for ID: %s ", admin.Contact.ID)
 				log.Warn(msg)
@@ -988,6 +1123,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 				adminEmail:     userService.GetPrimaryEmail(adminUser),
 				adminName:      admin.Contact.Name,
 				companyName:    organization.Name,
+				companySFID:    organization.ID,
 				projectSFIDs:   projectSFIDs,
 				contributor:    userModel,
 				userDetails:    getFormattedUserDetails(userModel),
@@ -1008,7 +1144,10 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 	}
 
 	// Get suggested CLA Manager user details
-	user, userErr := userService.SearchUsersByEmail(userEmail)
+	user, userErr := searchCLADesigneeByEmail(ctx, userEmail)
+	if direct && userErr != nil && !errors.Is(userErr, v2UserService.ErrUserNotFound) {
+		return nil, userErr
+	}
 	if userErr != nil || (user != nil && user.Username == "") {
 		var contributorModel emails.Contributor
 		msg := fmt.Sprintf("UserEmail: %s has no LF Login and has been sent an invite email to create an account , error: %+v", userEmail, userErr)
@@ -1080,6 +1219,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 			designeeName:     user.Name,
 			designeeEmail:    userEmail,
 			companyName:      organization.Name,
+			companySFID:      organization.ID,
 			projectNames:     projectSFs,
 			projectSFIDs:     projectSFIDs,
 			contributorModel: contributorModel,
@@ -1090,6 +1230,7 @@ func (s *service) InviteCompanyAdmin(ctx context.Context, contactAdmin bool, com
 			designeeName:     user.Name,
 			designeeEmail:    userEmail,
 			companyName:      organization.Name,
+			companySFID:      organization.ID,
 			projectNames:     projectSFs,
 			projectSFIDs:     projectSFIDs,
 			contributorModel: contributorModel,
@@ -1146,6 +1287,31 @@ func (s *service) ProjectCompanySignedOrNot(ctx context.Context, signedAtFoundat
 	return nil
 }
 
+// orgAdminUser loads the platform user of a listed company admin; the ACS listing carries the username only.
+func orgAdminUser(ctx context.Context, userService *v2UserService.Client, contact *orgModels.RolescopesContact) (*v2UserModels.User, error) {
+	if !v2AcsService.DirectCLARolesEnabled() {
+		return userService.GetUser(contact.ID)
+	}
+	user, err := userService.GetUserByUsernameContext(ctx, contact.Username)
+	if err != nil {
+		return nil, err
+	}
+	contact.ID, contact.Name = user.ID, user.Name
+	return user, nil
+}
+
+func searchCLADesigneeByEmail(ctx context.Context, email string) (*v2UserModels.User, error) {
+	client := v2UserService.GetClient()
+	if v2AcsService.DirectCLARolesEnabled() {
+		user, err := client.SearchUsersByEmailContext(ctx, email)
+		if err != nil && !errors.Is(err, v2UserService.ErrUserNotFound) && !errors.Is(err, v2UserService.ErrEmailRequired) {
+			return nil, fmt.Errorf("%w: platform user lookup: %w", ErrCLADependencyFailed, err)
+		}
+		return user, err
+	}
+	return client.SearchUsersByEmail(email)
+}
+
 func validateInviteCompanyAdmin(contactAdmin bool, userEmail string, name string, contributor *v1User.User) error {
 	if contributor.UserID == "" {
 		return ErrCLAUserNotFound
@@ -1167,6 +1333,7 @@ func (s *service) NotifyCLAManagers(ctx context.Context, notifyCLAManagers *mode
 		utils.XREQUESTID:    ctx.Value(utils.XREQUESTID),
 		"companyName":       notifyCLAManagers.CompanyName,
 		"signingEntityName": notifyCLAManagers.SigningEntityName,
+		"companySFID":       notifyCLAManagers.CompanySFID,
 		"userID":            notifyCLAManagers.UserID,
 		"claGroupName":      notifyCLAManagers.ClaGroupID,
 	}
@@ -1203,18 +1370,33 @@ func (s *service) NotifyCLAManagers(ctx context.Context, notifyCLAManagers *mode
 
 	log.Debugf("Sending notification emails to CLA Managers: %+v", notifyCLAManagers.List)
 	pullRequestURL := sanitizePullRequestURL(ctx, notifyCLAManagers.PullRequestURL)
+	companySFID := s.notifyCompanySFID(ctx, f, notifyCLAManagers.CompanySFID)
 	for _, claManager := range notifyCLAManagers.List {
 		s.SendEmailToCLAManager(ctx, &EmailToCLAManagerModel{
 			Contributor:         userModel,
 			CLAManagerName:      claManager.Name,
 			CLAManagerEmail:     claManager.Email.String(),
 			CompanyName:         notifyCLAManagers.CompanyName,
+			CompanySFID:         companySFID,
 			CorporateConsoleURL: CorporateConsoleV2URL,
 			PullRequestURL:      pullRequestURL,
 		}, projectSFIDs)
 	}
 
 	return nil
+}
+
+func (s *service) notifyCompanySFID(ctx context.Context, f logrus.Fields, requestedSFID string) string {
+	requestedSFID = strings.TrimSpace(requestedSFID)
+	if requestedSFID == "" || s.companyService == nil {
+		return ""
+	}
+	companyModel, err := s.companyService.GetCompanyByExternalID(ctx, requestedSFID)
+	if err != nil || companyModel == nil {
+		log.WithFields(f).WithError(err).Warn("company SFID does not resolve to an EasyCLA company - keeping the Corporate Console link")
+		return ""
+	}
+	return companyModel.CompanyExternalID
 }
 
 // getBestUserName is a helper function to extract what information we can from the user record for purposes of displaying the user's name
@@ -1324,8 +1506,8 @@ func (s *service) isSigned(ctx context.Context, companyModel *v1Models.Company, 
 
 // buildErrorMessage helper function to build an error message
 func buildErrorMessage(errPrefix string, claGroupID string, params cla_manager.CreateCLAManagerParams, err error) string {
-	return fmt.Sprintf("%s - problem creating new CLA Manager Request using company ID: %s, project ID: %s, first name: %s, last name: %s, user email: %s, error: %+v",
-		errPrefix, params.CompanyID, claGroupID, *params.Body.FirstName, *params.Body.LastName, *params.Body.UserEmail, err)
+	return fmt.Sprintf("%s - problem creating new CLA Manager Request using company ID: %s, project ID: %s, error: %+v",
+		errPrefix, params.CompanyID, claGroupID, err)
 }
 
 func companyV1toV2(v1CompanyModel *v1Models.Company) *models.Company {

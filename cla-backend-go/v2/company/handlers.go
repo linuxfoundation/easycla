@@ -27,6 +27,12 @@ import (
 	v2ProjectServiceClient "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service/client/project"
 )
 
+// companyByNamePage is the one page of the organization search that the lookup of a company by name reads
+const companyByNamePage = 1000
+
+// ambiguousNameIDs is the most organization ids the answer for an ambiguous company name lists
+const ambiguousNameIDs = 10
+
 // Configure sets up the middleware handlers
 func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo projects_cla_groups.Repository, LFXPortalURL string) { // nolint
 
@@ -418,13 +424,32 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 			companyModel, err := service.CreateCompany(ctx, &params)
 			if err != nil {
 				log.Warnf("error returned from create company api: %+v", err)
+				if errors.Is(err, ErrCompanySharedDomain) {
+					return company.NewCreateCompanyUnprocessableEntity().WithXRequestID(reqID).WithPayload(&models.ErrorResponse{Code: "company_shared_domain", Message: err.Error(), XRequestID: reqID})
+				}
+				if errors.Is(err, ErrCompanyAmbiguousDomain) {
+					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(companyConflict(reqID, "company_ambiguous_domain", err.Error(), nil))
+				}
+				if errors.Is(err, ErrCompanyCreateInProgress) {
+					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(companyConflict(reqID, "company_create_in_progress", ErrCompanyCreateInProgress.Error(), nil))
+				}
+				if errors.Is(err, ErrCompanyExists) {
+					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(companyConflict(reqID, "", ErrCompanyExists.Error(), err))
+				}
+				if errors.Is(err, ErrCompanyNotEligible) {
+					return company.NewCreateCompanyUnprocessableEntity().WithXRequestID(reqID).WithPayload(&models.ErrorResponse{Code: "company_not_eligible", Message: ErrCompanyNotEligible.Error(), XRequestID: reqID})
+				}
+				if errors.Is(err, ErrCompanyDependencyFailed) {
+					return company.NewCreateCompanyInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, ErrCompanyDependencyFailed.Error()))
+				}
+				if errors.Is(err, ErrMemberServiceNotConfigured) {
+					return company.NewCreateCompanyInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, err.Error()))
+				}
 				if strings.Contains(err.Error(), "website already exists") {
-					formatErr := errors.New("website already exists")
-					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(errorResponse(reqID, formatErr))
+					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(companyConflict(reqID, "", "website already exists", nil))
 				}
 				if _, ok := err.(*organizations.CreateOrgConflict); ok {
-					formatErr := errors.New("organization already exists")
-					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(errorResponse(reqID, formatErr))
+					return company.NewCreateCompanyConflict().WithXRequestID(reqID).WithPayload(companyConflict(reqID, "", ErrCompanyExists.Error(), nil))
 				}
 				if errors.Is(err, ErrCompanyUserMismatch) || errors.Is(err, ErrCompanyNoGrantTarget) {
 					return company.NewCreateCompanyForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, err.Error()))
@@ -461,18 +486,57 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 			if err != nil || companyModel == nil {
 				log.WithFields(f).Warnf("unable to lookup company by name '%s' in local database. trying organization service...", params.CompanyName)
 				osClient := organization_service.GetClient()
-				orgModels, orgLookupErr := osClient.SearchOrganization(ctx, params.CompanyName, "", "")
-				if orgLookupErr != nil || len(orgModels) == 0 {
+				// the catalogue lists every organization whose name contains the text: only the exact name may become a company
+				filter := ""
+				if organization_service.CatalogueSearchEnabled() {
+					filter = "name eq '" + strings.TrimSpace(params.CompanyName) + "'"
+				}
+				orgModels, more, orgLookupErr := osClient.SearchOrganizations(ctx, params.CompanyName, "", filter, companyByNamePage)
+				if errors.Is(orgLookupErr, organization_service.ErrCatalogueUnavailable) {
+					msg := fmt.Sprintf("unable to look up organization '%s'", params.CompanyName)
+					return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, orgLookupErr))
+				}
+				ambiguous := organization_service.CatalogueSearchEnabled() && (len(orgModels) > 1 || more)
+				if orgLookupErr != nil || len(orgModels) == 0 || ambiguous {
 					msg := fmt.Sprintf("unable to locate organization '%s' in the organization service", params.CompanyName)
-					log.WithFields(f).WithError(err).Warn(msg)
+					if orgLookupErr == nil && ambiguous {
+						ids := make([]string, 0, len(orgModels))
+						for _, org := range orgModels {
+							if len(ids) < ambiguousNameIDs {
+								ids = append(ids, org.ID)
+							}
+						}
+						found := "none"
+						if len(ids) > 0 {
+							found = strings.Join(ids, ", ")
+						}
+						msg = fmt.Sprintf("organization name '%s' is ambiguous - %d organizations of exactly this name: %s - no company created", params.CompanyName, len(orgModels), found)
+						if more {
+							msg = fmt.Sprintf("the search for organization name '%s' is incomplete - more organizations match than one search page holds, of exactly this name on that page: %s - no company created",
+								params.CompanyName, found)
+						}
+					}
+					log.WithFields(f).WithError(orgLookupErr).Warn(msg)
 					return company.NewGetCompanyByNameNotFound().WithXRequestID(reqID).WithPayload(utils.ErrorResponseNotFound(reqID, msg))
+				}
+
+				if organization_service.CatalogueSearchEnabled() && orgModels[0].Name != params.CompanyName {
+					existing, existingErr := service.GetCompanyByName(ctx, orgModels[0].Name)
+					if existingErr != nil {
+						msg := fmt.Sprintf("unable to look up company '%s'", orgModels[0].Name)
+						log.WithFields(f).WithError(existingErr).Warn(msg)
+						return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerError(reqID, msg))
+					}
+					if existing != nil {
+						return company.NewGetCompanyByNameOK().WithXRequestID(reqID).WithPayload(existing)
+					}
 				}
 
 				log.WithFields(f).Debugf("found company: '%s' in the organization service - creating local record...", params.CompanyName)
 				companyModelOutput, companyCreateErr := service.CreateCompanyFromSFModel(ctx, orgModels[0], authUser)
 				if companyCreateErr != nil || companyModelOutput == nil {
 					msg := fmt.Sprintf("unable to create company '%s' from salesforce record", params.CompanyName)
-					log.WithFields(f).WithError(err).Warn(msg)
+					log.WithFields(f).WithError(companyCreateErr).Warn(msg)
 					return company.NewGetCompanyByNameInternalServerError().WithXRequestID(reqID).WithPayload(utils.ErrorResponseInternalServerErrorWithError(reqID, msg, companyCreateErr))
 				}
 
@@ -639,14 +703,23 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 		})
 
 	api.CompanyContributorAssociationHandler = company.ContributorAssociationHandlerFunc(
-		func(params company.ContributorAssociationParams) middleware.Responder {
+		func(params company.ContributorAssociationParams, authUser *auth.User) middleware.Responder {
 			reqID := utils.GetRequestID(params.XREQUESTID)
 			ctx := context.WithValue(context.Background(), utils.XREQUESTID, reqID) // nolint
+			callerEmail := utils.StringValue(params.XEMAIL)
+			if callerEmail == "" && authUser != nil {
+				callerEmail = authUser.Email
+			}
 			f := logrus.Fields{
 				"functionName":   "v2.company.handlers.CompanyContributorAssociationHandler",
 				utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 				"companySFID":    params.CompanySFID,
-				"userEmail":      params.Body.UserEmail.String(),
+			}
+			// the role goes to the signed-in user only, never to another user's e-mail (lfx-self-serve-ops#1580)
+			if authUser == nil || callerEmail == "" || !strings.EqualFold(callerEmail, params.Body.UserEmail.String()) {
+				msg := "a contributor can only be associated by the signed-in user, with the user's own e-mail"
+				log.WithFields(f).Warn(msg)
+				return company.NewContributorAssociationForbidden().WithXRequestID(reqID).WithPayload(utils.ErrorResponseForbidden(reqID, msg))
 			}
 
 			log.WithFields(f).Debug("associating contributor")
@@ -683,6 +756,10 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 					utils.ErrorResponseBadRequestWithError(reqID, msg, adminErr))
 			}
 
+			// the route takes no token and its caller only counts the entries: no e-mail, user name or id leaves it (lfx-self-serve-ops#1567)
+			for i := range adminList.List {
+				adminList.List[i] = &models.AdminSf{}
+			}
 			return company.NewGetCompanyAdminsOK().WithXRequestID(reqID).WithPayload(adminList)
 		})
 
@@ -752,6 +829,9 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				return company.NewSearchCompanyLookupNotFound().WithXRequestID(reqID).WithPayload(
 					utils.ErrorResponseNotFoundWithError(reqID, msg, err))
 			}
+			if errors.Is(err, organization_service.ErrCatalogueUnavailable) {
+				return company.NewSearchCompanyLookupInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse(reqID, err))
+			}
 			return company.NewSearchCompanyLookupBadRequest().WithXRequestID(reqID).WithPayload(errorResponse(reqID, err))
 		}
 		return company.NewSearchCompanyLookupOK().WithXRequestID(reqID).WithPayload(result)
@@ -760,6 +840,19 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 
 type codedResponse interface {
 	Code() string
+}
+
+// companyConflict is the 409 body of a company creation; it names the existing company when err carries one
+func companyConflict(reqID, code, message string, err error) *models.CompanyConflict {
+	out := &models.CompanyConflict{Code: code, Message: message, XRequestID: reqID}
+	var exists *companyExistsError
+	if errors.As(err, &exists) && exists.company != nil {
+		out.CompanyID = exists.company.CompanyID
+		out.CompanyExternalID = exists.company.CompanyExternalID
+		out.CompanyName = exists.company.CompanyName
+		out.SigningEntityName = exists.company.SigningEntityName
+	}
+	return out
 }
 
 func errorResponse(reqID string, err error) *models.ErrorResponse {

@@ -617,7 +617,7 @@ func (o *SuccessResponse) WriteResponse(rw http.ResponseWriter, producer runtime
  			<h2 class="text-center">LFx EasyCLA Service GitLab App - Installation Successful</h2> 
 			<p class="text-center">Thank you for installing the LFX EasyCLA GitLab Application/Bot.  Your GitLab Group and repositories are now onboarded.</p>
 			<p class="text-center">To review the configuration or revoke the application, navigate to <a href="%s" target="_blank">the GitLab Applications under your User Settings.</a></p>
-			<p class="text-center">You may now close this window and return to the LFX Project Control Center and select the repositories for EasyCLA.</p>
+			<p class="text-center">You may now close this window, return to where you started and select the repositories for EasyCLA.</p>
 		</body>
 	</html>`, configPage)
 

@@ -28,6 +28,9 @@ package:
     - '!yarn.lock'
 
 custom:
+  logLevel:
+    dev: debug
+    other: info
   allowed_origins: ${file(./env.json):cla-allowed-origins-${opt:stage}, ssm:/cla-allowed-origins-${opt:stage}}
   dynamodb:
     # Region where dynamodb is installed
@@ -54,7 +57,7 @@ custom:
 
 provider:
   name: aws
-  runtime: provided.al2
+  runtime: provided.al2023
   stage: ${opt:stage}
   # EasyCLA v2 is deployed in us-east-2 to support Platform API GW and ACS
   region: us-east-2
@@ -101,6 +104,7 @@ provider:
         - Effect: Allow
           Action:
             - ssm:GetParameter
+            - ssm:GetParameters
           Resource:
             - "arn:aws:ssm:${self:provider.region}:${aws:accountId}:parameter/cla-*"
             - "arn:aws:ssm:${self:custom.dynamodb.region}:${aws:accountId}:parameter/cla-*"
@@ -274,9 +278,9 @@ provider:
     PLATFORM_AUTH0_AUDIENCE: ${file(./env.json):cla-auth0-platform-audience, ssm:/cla-auth0-platform-audience-${opt:stage}}
     PLATFORM_GATEWAY_URL: ${file(./env.json):platform-gateway-url, ssm:/cla-auth0-platform-api-gw-${opt:stage}}
     # Set to true for verbose API logging - useful when Debugging API calls for Core Platform Services or other external services
-    # LOG_DEVEL: debug              # default is debug
     # DEBUG: false                  # default is false
     LOG_FORMAT: json
+    LOG_LEVEL: ${self:custom.logLevel.${opt:stage}, self:custom.logLevel.other}
     # GH_ORG_VALIDATION: true       # default is true/enabled
     # COMPANY_USER_VALIDATION: true # default is true/enabled
     # 08/31/2020 - SETUPTOOLS needs to be set for the Python run-time + Debian/Ubuntu (current lambda run-time),
@@ -325,9 +329,6 @@ provider:
 
 plugins:
   - serverless-plugin-tracing
-  # Serverless Finch does s3 uploading. Called with 'sls client deploy'.
-  # Also allows bucket removal with 'sls client remove'.
-  - serverless-finch
   # To avoid a Code Storage Limit after tons of deploys and revisions - we can prune old versions
   # This plugin allows us to remove/prune the old versions either manually or automatically
   - serverless-prune-plugin
@@ -341,7 +342,7 @@ functions:
     # so, setting this allows us to always know the name of the lambda (hard-coded now, which ignores the stage identifier in the name)
     name: ${self:service}-api-v4-lambda # must match lfx-api-gw lambda name
     description: "EasyCLA v2 API"
-    runtime: provided.al2
+    runtime: provided.al2023
     handler: 'bin/backend-aws-lambda'
     package:
       individually: true

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,7 +17,10 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations"
 	signOps "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/sign"
+	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,6 +28,7 @@ import (
 const (
 	handlerTestProjectSFID = "a09P000000DsCE9IAN"
 	handlerTestCompanySFID = "0014100000Te0fZAAR"
+	handlerTestRequestID   = "req-corporate-signature"
 )
 
 type fakeSignService struct {
@@ -37,6 +42,70 @@ func (f *fakeSignService) RequestCorporateSignature(_ context.Context, _ string,
 	return nil, f.err
 }
 
+func (f *fakeSignService) ClearCaches(_ context.Context) (*models.ClearCacheOutput, error) {
+	f.calls++
+	return &models.ClearCacheOutput{}, f.err
+}
+
+// lfx-self-serve-ops#1591: the gateway's user name and e-mail reach the principal, the sign handlers log no e-mail
+func TestSignHandlersSetTheCallerWithoutLoggingTheEmail(t *testing.T) {
+	t.Setenv("USER_AUTH_TRACING", "true")
+	logger := log.GetLogger()
+	oldLevel := logger.GetLevel()
+	oldHooks := logger.ReplaceHooks(make(logrus.LevelHooks))
+	logger.SetLevel(logrus.DebugLevel)
+	t.Cleanup(func() {
+		logger.ReplaceHooks(oldHooks)
+		logger.SetLevel(oldLevel)
+	})
+	username, email := "gateway-user", "jane.caller@example.invalid"
+	projectSFID, companySFID := handlerTestProjectSFID, handlerTestCompanySFID
+	principal := func() *auth.User {
+		return &auth.User{UserName: "token-user", Email: "token.caller@example.invalid", ACL: auth.ACL{Allowed: true, Scopes: []auth.Scope{{Type: auth.ProjectOrganization, ID: handlerTestProjectSFID + "|" + handlerTestCompanySFID}}}}
+	}
+	handlers := map[string]func(api *operations.EasyclaAPI, user *auth.User){
+		"clear caches": func(api *operations.EasyclaAPI, user *auth.User) {
+			api.SignClearCachesHandler.Handle(signOps.ClearCachesParams{HTTPRequest: httptest.NewRequest(http.MethodPost, "/v4/clear-caches", nil), XUSERNAME: &username, XEMAIL: &email}, user)
+		},
+		"request corporate signature": func(api *operations.EasyclaAPI, user *auth.User) {
+			api.SignRequestCorporateSignatureHandler.Handle(signOps.RequestCorporateSignatureParams{
+				HTTPRequest: httptest.NewRequest(http.MethodPost, "/v4/request-corporate-signature", nil),
+				XUSERNAME:   &username,
+				XEMAIL:      &email,
+				Input:       &models.CorporateSignatureInput{ProjectSfid: &projectSFID, CompanySfid: &companySFID},
+			}, user)
+		},
+	}
+	for name, handle := range handlers {
+		t.Run(name, func(t *testing.T) {
+			hook := logtest.NewLocal(logger)
+			api := operations.NewEasyclaAPI(nil)
+			service := &fakeSignService{}
+			Configure(api, service, nil)
+			user := principal()
+			handle(api, user)
+			assert.Equal(t, 1, service.calls)
+			assert.Equal(t, username, user.UserName)
+			assert.Equal(t, email, user.Email)
+			require.NotEmpty(t, hook.AllEntries())
+			for _, entry := range hook.AllEntries() {
+				// the shared authorization helper logs the caller at debug level on every protected route
+				if entry.Data["functionName"] == "utils.IsUserAuthorizedForProjectOrganizationTree" {
+					continue
+				}
+				line, err := entry.String()
+				require.NoError(t, err)
+				assert.NotContains(t, line, email)
+				assert.NotContains(t, line, "token.caller@example.invalid")
+			}
+		})
+	}
+	unchanged := principal()
+	setAuthUser(unchanged, nil, nil)
+	assert.Equal(t, "token-user", unchanged.UserName)
+	assert.Equal(t, "token.caller@example.invalid", unchanged.Email)
+}
+
 func respondRequestCorporateSignature(t *testing.T, serviceErr error) (int, http.Header, string) {
 	t.Helper()
 	api := operations.NewEasyclaAPI(nil)
@@ -47,10 +116,12 @@ func respondRequestCorporateSignature(t *testing.T, serviceErr error) (int, http
 	username := "cla-signatory-user"
 	authUser := &auth.User{UserName: username, ACL: auth.ACL{Allowed: true, Scopes: []auth.Scope{{Type: auth.ProjectOrganization, ID: handlerTestProjectSFID + "|" + handlerTestCompanySFID}}}}
 	projectSFID, companySFID := handlerTestProjectSFID, handlerTestCompanySFID
+	reqID := handlerTestRequestID
 	responder := api.SignRequestCorporateSignatureHandler.Handle(signOps.RequestCorporateSignatureParams{
 		HTTPRequest:   httptest.NewRequest(http.MethodPost, "/v4/request-corporate-signature", nil),
 		Authorization: "******",
 		XUSERNAME:     &username,
+		XREQUESTID:    &reqID,
 		Input:         &models.CorporateSignatureInput{ProjectSfid: &projectSFID, CompanySfid: &companySFID},
 	}, authUser)
 	recorder := httptest.NewRecorder()
@@ -84,6 +155,18 @@ func TestRequestCorporateSignatureHandlerLegacySanctionMessageStillMapsTo403(t *
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Contains(t, body, "requires additional trade compliance review")
 	assert.NotContains(t, body, utils.CompanySanctionedCode)
+}
+
+func TestRequestCorporateSignatureHandlerDependencyPrecedesLegacyMatching(t *testing.T) {
+	status, header, body := respondRequestCorporateSignature(t, fmt.Errorf("%w: upstream record does not exist", ErrSigningDependencyFailed))
+
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Equal(t, handlerTestRequestID, header.Get(utils.XREQUESTID))
+	assert.Contains(t, body, ErrSigningDependencyFailed.Error())
+	assert.NotContains(t, body, "upstream record")
+	var payload models.ErrorResponse
+	require.NoError(t, json.Unmarshal([]byte(body), &payload))
+	assert.Equal(t, handlerTestRequestID, payload.XRequestID)
 }
 
 func TestRequestCorporateSignatureHandlerOtherErrorsAreBadRequests(t *testing.T) {

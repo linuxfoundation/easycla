@@ -382,6 +382,7 @@ Optional environment settings:
 - `STAGE` - optional, specifies the environment stage. The default is `dev`.
 - `GH_ORG_VALIDATION` - set to `false` to test locally which will by-pass the GH auth checks and
    allow local functional tests (e.g. with cURL or Postman) - default is enabled/true
+- `LOG_LEVEL` - optional, `debug`, `info`, `warn` or `error`. The default is `info`; the deployed `dev` stage sets `debug`.
 
 ### Running
 

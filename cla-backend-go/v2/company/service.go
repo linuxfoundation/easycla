@@ -36,10 +36,12 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	v2Models "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
+	"github.com/linuxfoundation/easycla/cla-backend-go/orgimport"
 	"github.com/linuxfoundation/easycla/cla-backend-go/signatures"
 	"github.com/linuxfoundation/easycla/cla-backend-go/users"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	acsService "github.com/linuxfoundation/easycla/cla-backend-go/v2/acs-service"
+	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	orgModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 
 	v2Ops "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/company"
@@ -95,6 +97,8 @@ type Service interface {
 	GetCompanyClaGroups(ctx context.Context, companySFID string, pageSize, offset *int64) (*models.CompanyClaGroups, error)
 	CreateCompany(ctx context.Context, params *v2Ops.CreateCompanyParams) (*models.CompanyOutput, error)
 	CreateCompanyFromSFModel(ctx context.Context, orgModel *orgModels.Organization, authUser *auth.User) (*models.CompanyOutput, error)
+	EnableMemberServiceCreate(client *memberService.Client)
+	EnableCreateLock(locks CreateLocks)
 	GetCompanyByName(ctx context.Context, companyName string) (*models.Company, error)
 	GetCompanyBySigningEntityName(ctx context.Context, signingEntityName string) (*models.Company, error)
 	GetCompanyByID(ctx context.Context, companyID string) (*models.Company, error)
@@ -154,7 +158,7 @@ func (s *service) GetCompanyProjectCLAManagers(ctx context.Context, v1CompanyMod
 	// TODO: DAD - consider using separate go routine
 	// get the org client for org info filling
 	orgClient := orgService.GetClient()
-	orgModel, err := orgClient.GetOrganization(ctx, v1CompanyModel.CompanyExternalID)
+	orgModel, err := orgClient.GetOrganizationForCLA(ctx, v1CompanyModel.CompanyExternalID, v1CompanyModel.CompanyName)
 	if err != nil {
 		return nil, fmt.Errorf("fetching org model failed for companySFID : %s : %w", v1CompanyModel.CompanyExternalID, err)
 	}
@@ -280,7 +284,7 @@ func (s *service) GetCompanyAdmins(ctx context.Context, companySFID string) (*mo
 	orgClient := orgService.GetClient()
 
 	log.WithFields(f).Info("Getting user admins for company")
-	admins, adminErr := orgClient.ListOrgUserAdminScopes(ctx, companySFID, nil)
+	admins, adminErr := orgClient.ListCLAOrgUserAdminScopes(ctx, companySFID)
 	adminList := make([]*models.AdminSf, 0)
 	if adminErr != nil {
 		if _, ok := adminErr.(*organizations.ListOrgUsrAdminScopesNotFound); ok {
@@ -455,6 +459,10 @@ func (s *service) CreateCompany(ctx context.Context, params *v2Ops.CreateCompany
 		log.WithFields(f).Warnf("userEmail %s differs from the signed-in e-mail - ignored; company-admin is granted to the signed-in identity", userEmail)
 	}
 
+	if s.createViaMemberService {
+		return s.createCompanyViaMemberService(ctx, f, companyName, signingEntityName, companyWebsite, grantEmail, userID, note, lfUser)
+	}
+
 	// Create SalesForce company
 	orgClient := orgService.GetClient()
 	log.WithFields(f).Debugf("Creating Organization: %s, Signing Entity Name: %s, Website: %s in SalesForce...", companyName, signingEntityName, companyWebsite)
@@ -479,6 +487,20 @@ func (s *service) CreateCompany(ctx context.Context, params *v2Ops.CreateCompany
 // isOrgAssociated reports whether the ACS refused the grant because the user already belongs to another organization
 func isOrgAssociated(err error) bool {
 	return err != nil && strings.Contains(err.Error(), OrgAssociated)
+}
+
+// acsGrantReason names why ACS refused a company-admin grant without logging its answer, which may echo the request:
+// "account-not-found" (the Organization Service does not have the Account yet, the grant would pass later),
+// "corporate-email" (no e-mail of the user is on the Account's domains, the grant never passes) or "other"
+func acsGrantReason(err error) string {
+	switch msg := err.Error(); {
+	case strings.Contains(msg, "upstream service - not found"):
+		return "account-not-found"
+	case strings.Contains(msg, "does not have valid corporate email"):
+		return "corporate-email"
+	default:
+		return "other"
+	}
 }
 
 // lfUserByEmail is the seam onto the user-service e-mail lookup (tests)
@@ -550,22 +572,29 @@ func (s *service) createCompanyForOrg(ctx context.Context, f logrus.Fields, org 
 	if lfUser != nil && lfUser.Username != "" {
 		log.WithFields(f).Debugf("User: %s has been assigned the %s role to organization: %s ",
 			userEmail, utils.CompanyAdminRole, org.Name)
-		// Assign company-admin to user
+		// best effort: the Salesforce organization exists already, so a refused or failed grant must not fail the
+		// company (lfx-self-serve#5916); in ACS-direct mode only the ACS status is logged, the answer may echo the request
+		direct := acsService.DirectCLARolesEnabled()
 		roleID, adminErr := acsClient.GetRoleID(utils.CompanyAdminRole)
 		if adminErr != nil {
-			msg := "Problem getting companyAdmin role ID for contributor"
-			log.WithFields(f).Warn(msg)
-			return nil, adminErr
-		}
-
-		scopeErr := orgClient.CreateOrgUserRoleOrgScope(ctx, userEmail, org.ID, roleID)
-		if scopeErr != nil {
-			msg := fmt.Sprintf("Problem creating Org scope for email: %s , companyID: %s", userEmail, org.ID)
-			log.WithFields(f).Warn(msg)
-			// Ignore conflict - role has already been assigned - otherwise, return error
-			if !isOrgAssociated(scopeErr) {
-				return nil, scopeErr
+			entry := log.WithField(utils.XREQUESTID, ctx.Value(utils.XREQUESTID))
+			if !direct {
+				entry = entry.WithError(adminErr)
 			}
+			entry.Warnf("unable to look up the company-admin role - creating company %s without the company-admin grant", org.ID)
+		} else if scopeErr := orgClient.CreateCLAOrgUserRoleScope(ctx, userEmail, lfUser.Username, org.ID, roleID); isOrgAssociated(scopeErr) {
+			// ACS allows one organization-scope association per user - the company is created without the grant
+			log.WithField(utils.XREQUESTID, ctx.Value(utils.XREQUESTID)).Warnf("the creator already belongs to another organization - creating company %s without the company-admin grant", org.ID)
+		} else if scopeErr != nil {
+			entry := log.WithField(utils.XREQUESTID, ctx.Value(utils.XREQUESTID))
+			if !direct {
+				entry = entry.WithError(scopeErr)
+			}
+			var grantErr *acsService.UserGrantError
+			if errors.As(scopeErr, &grantErr) {
+				entry = entry.WithField("acsStatus", grantErr.Status)
+			}
+			entry.WithField("acsReason", acsGrantReason(scopeErr)).Warnf("unable to create the company-admin grant - creating company %s without it", org.ID)
 		}
 		// Associate User (Not associated) with Newly created org
 		if lfUser.Account.ID == NoAccount {
@@ -762,7 +791,6 @@ func (s *service) AssociateContributor(ctx context.Context, companySFID string, 
 		"functionName":   "v2.company.service.AssociateContributor",
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 		"companySFID":    companySFID,
-		"userEmail":      userEmail,
 	}
 
 	orgClient := orgService.GetClient()
@@ -785,7 +813,7 @@ func (s *service) AssociateContributor(ctx context.Context, companySFID string, 
 	}
 
 	log.WithFields(f).Info("creating contributor role scope")
-	scopeErr := orgClient.CreateOrgUserRoleOrgScope(ctx, userEmail, companySFID, roleID)
+	scopeErr := orgClient.CreateCLAOrgUserRoleScope(ctx, userEmail, lfxUser.Username, companySFID, roleID)
 	if scopeErr != nil {
 		log.WithFields(f).Warnf("Problem creating role scope")
 		return nil, scopeErr
@@ -825,7 +853,7 @@ func (s *service) CreateContributor(ctx context.Context, companyID string, proje
 	}
 
 	// Check if user is already contributor of project|organization scope
-	hasRoleScope, hasRoleScopeErr := orgClient.IsUserHaveRoleScope(ctx, "contributor", user.ID, companyID, projectID)
+	hasRoleScope, hasRoleScopeErr := orgClient.IsCLAUserHaveRoleScope(ctx, "contributor", user.ID, user.Username, companyID, projectID)
 	if hasRoleScopeErr != nil {
 		// Skip 404 for ListOrgUsrServiceScopes endpoint
 		if _, ok := hasRoleScopeErr.(*organizations.ListOrgUsrServiceScopesNotFound); !ok {
@@ -845,7 +873,7 @@ func (s *service) CreateContributor(ctx context.Context, companyID string, proje
 		return nil, designeeErr
 	}
 
-	scopeErr := orgClient.CreateOrgUserRoleOrgScopeProjectOrg(ctx, userEmail, projectID, companyID, roleID)
+	scopeErr := orgClient.CreateCLAUserRoleScope(ctx, userEmail, user.Username, projectID, companyID, roleID)
 	if scopeErr != nil {
 		msg := fmt.Sprintf("Problem creating projectOrg scope for email: %s , projectID: %s, companyID: %s", userEmail, projectID, companyID)
 		log.Warn(msg)
@@ -1093,6 +1121,15 @@ func (s *service) GetCompanyProjectCLA(ctx context.Context, authUser *auth.User,
 	}
 	log.WithFields(f).Debugf("cla groups query finished - %d CLA Groups found", len(claGroupResponse.CLAGroups))
 
+	var siblings []*v1Models.Company
+	if (companyID == nil || *companyID == companySFID) && len(companyResponse.Companies) == 1 && companyResponse.Companies[0].CompanyExternalID != "" && companyResponse.Companies[0].CompanyID != companyResponse.Companies[0].CompanyExternalID {
+		var siblingsErr error
+		siblings, siblingsErr = s.siblingCompanies(ctx, companyResponse.Companies[0].CompanyExternalID, companyResponse.Companies[0].CompanyID)
+		if siblingsErr != nil {
+			return nil, siblingsErr
+		}
+	}
+
 	// Setup another channel to fetch all these results
 	type CompanyProjectCLAList struct {
 		CompanyProjectCLAError error
@@ -1120,6 +1157,14 @@ func (s *service) GetCompanyProjectCLA(ctx context.Context, authUser *auth.User,
 			for _, activeCLA := range activeCLAList.List {
 				// remove cla groups for which we have signed cla
 				delete(inactiveCLAGroups, activeCLA.ProjectID)
+			}
+			if siblingErr := s.addSiblingActiveCLAs(ctx, siblings, projectSFID, activeCLAList, inactiveCLAGroups); siblingErr != nil {
+				log.WithFields(f).Warnf("problem fetching the project active CLAs of the other company records, error: %+v", siblingErr)
+				companyProjectCLAChannel <- &CompanyProjectCLAList{
+					CompanyProjectCLAError: siblingErr,
+					CompanyProjectCLA:      nil,
+				}
+				return
 			}
 
 			var companyProjectCLA = &models.CompanyProjectCla{
@@ -1383,6 +1428,48 @@ func (s *service) getCLAGroupsUnderProjectOrFoundation(ctx context.Context, proj
 	return result, nil
 }
 
+// siblingCompanies returns the other company records of the Salesforce ID, the oldest one first
+func (s *service) siblingCompanies(ctx context.Context, companySFID, companyID string) ([]*v1Models.Company, error) {
+	rows, err := s.companyRepo.GetCompaniesByExternalID(ctx, companySFID, true)
+	if err != nil {
+		return nil, err
+	}
+	var siblings []*v1Models.Company
+	for _, row := range rows {
+		if row.CompanyID != companyID {
+			siblings = append(siblings, row)
+		}
+	}
+	sort.SliceStable(siblings, func(i, j int) bool {
+		created, other := time.Time(siblings[i].Created), time.Time(siblings[j].Created)
+		if !created.Equal(other) {
+			return created.Before(other)
+		}
+		return siblings[i].CompanyID < siblings[j].CompanyID
+	})
+	return siblings, nil
+}
+
+// addSiblingActiveCLAs moves the CLA groups another company record has signed from the unsigned set to the signed list
+func (s *service) addSiblingActiveCLAs(ctx context.Context, siblings []*v1Models.Company, projectSFID string, active *models.ActiveClaList, unsigned map[string]*claGroupModel) error {
+	for _, sibling := range siblings {
+		if len(unsigned) == 0 {
+			break
+		}
+		siblingCLAs, err := s.GetCompanyProjectActiveCLAs(ctx, sibling.CompanyID, projectSFID)
+		if err != nil {
+			return err
+		}
+		for _, cla := range siblingCLAs.List {
+			if _, ok := unsigned[cla.ProjectID]; ok {
+				active.List = append(active.List, cla)
+				delete(unsigned, cla.ProjectID)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *service) GetCompanyClaGroups(ctx context.Context, companySFID string, pageSize, offset *int64) (*models.CompanyClaGroups, error) {
 	f := logrus.Fields{
 		"functionName":   "v2.company.service.GetCompanyClaGroups",
@@ -1433,10 +1520,16 @@ func (s *service) GetCompanyClaGroups(ctx context.Context, companySFID string, p
 	if mappingErr != nil {
 		return nil, mappingErr
 	}
-	list := make([]models.CompanyClaGroup, len(rows))
+	mappedRows := make([]companyClaGroupRow, 0, len(rows))
+	for _, row := range rows {
+		if len(claGroupProjects[row.claGroupID]) > 0 {
+			mappedRows = append(mappedRows, row)
+		}
+	}
+	list := make([]models.CompanyClaGroup, len(mappedRows))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(companyClaGroupsConcurrency)
-	for i, row := range rows {
+	for i, row := range mappedRows {
 		group.Go(func() error {
 			// The request was cancelled or a sibling lookup already failed: skip the remaining work.
 			// The cancellation is returned rather than swallowed so that the row cannot silently stay
@@ -1447,7 +1540,7 @@ func (s *service) GetCompanyClaGroups(ctx context.Context, companySFID string, p
 			}
 			// The repositories get the request context rather than groupCtx: the first failure is
 			// reported as-is instead of turning the in-flight sibling lookups into context-canceled noise
-			built, rowErr := s.buildCompanyClaGroup(ctx, f, row, claGroupProjects[row.claGroupID])
+			built, rowErr := s.buildCompanyClaGroup(ctx, row, claGroupProjects[row.claGroupID])
 			if rowErr != nil {
 				return rowErr
 			}
@@ -1526,10 +1619,8 @@ func (s *service) claGroupProjectMappings(ctx context.Context, claGroupIDs []str
 	return byClaGroup, nil
 }
 
-// buildCompanyClaGroup fills one organization CLA list row: the CCLA's stored signing date, the
-// CLA group's name/foundation/projects (from the mapping, or the CLA group record when the group
-// has no mapping) and the approved employee acknowledgment count
-func (s *service) buildCompanyClaGroup(ctx context.Context, f logrus.Fields, in companyClaGroupRow, pcgs []*projects_cla_groups.ProjectClaGroup) (models.CompanyClaGroup, error) {
+// buildCompanyClaGroup fills one organization CLA list row for a mapped CLA group.
+func (s *service) buildCompanyClaGroup(ctx context.Context, in companyClaGroupRow, pcgs []*projects_cla_groups.ProjectClaGroup) (models.CompanyClaGroup, error) {
 	comp, sig, claGroupID := in.company, in.signature, in.claGroupID
 	row := models.CompanyClaGroup{
 		CompanyID:         comp.CompanyID,
@@ -1577,18 +1668,6 @@ func (s *service) buildCompanyClaGroup(ctx context.Context, f logrus.Fields, in 
 		sort.Slice(row.Projects, func(i, j int) bool {
 			return row.Projects[i].ProjectName < row.Projects[j].ProjectName
 		})
-	} else {
-		claGroup, cgErr := s.projectRepo.GetCLAGroupByID(ctx, claGroupID, DontLoadRepoDetails)
-		if cgErr != nil {
-			var nf *utils.CLAGroupNotFound
-			if !errors.As(cgErr, &nf) && !errors.Is(cgErr, repository.ErrProjectDoesNotExist) {
-				return models.CompanyClaGroup{}, cgErr
-			}
-			log.WithFields(f).WithError(cgErr).Warnf("unable to load CLA group: %s", claGroupID)
-		} else {
-			row.ClaGroupName = claGroup.ProjectName
-			row.FoundationSFID = claGroup.FoundationSFID
-		}
 	}
 	for _, aclUser := range sig.SignatureACL {
 		row.ClaManagers = append(row.ClaManagers, models.CompanyClaGroupManager{
@@ -2063,7 +2142,12 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 	}
 	orgClient := orgService.GetClient()
 	log.WithFields(f).Debug("Looking up organization by name and website")
-	org, err := orgClient.SearchOrgLookup(ctx, &orgName, &websiteName)
+	if orgService.CatalogueSearchEnabled() {
+		if _, gate := sharedDomains.Shared(websiteName); gate == orgimport.ReasonSharedDomain {
+			return nil, organizations.NewLookupNotFound()
+		}
+	}
+	org, err := orgClient.LookupOrganization(ctx, &orgName, &websiteName)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("unable to lookup organization by name or website")
 		return nil, err
@@ -2073,10 +2157,20 @@ func (s *service) GetCompanyLookup(ctx context.Context, orgName string, websiteN
 	if org != nil {
 		var signingEntityName []string
 		// Sadly, search org lookup doesn't return signing entity name values
-		if org.Payload.ID != "" {
+		if org.Payload.ID != "" && orgService.CatalogueSearchEnabled() {
+			signingEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+		} else if org.Payload.ID != "" {
 			// lookup org with the signing entity name values
 			log.WithFields(f).Debugf("Looking up organization by ID: %s", org.Payload.ID)
-			orgModel, orgQueryErr := orgClient.GetOrganization(ctx, org.Payload.ID)
+			orgModel, orgQueryErr := orgClient.ReadOrganization(ctx, org.Payload.ID)
+			if orgService.CatalogueReadsEnabled() {
+				if isOrgNotFound(orgQueryErr) {
+					orgModel, orgQueryErr = &orgModels.Organization{ID: org.Payload.ID}, nil
+				}
+				if orgQueryErr == nil && orgModel != nil {
+					orgModel.SigningEntityName = s.signingEntityNames(ctx, org.Payload.ID)
+				}
+			}
 			if orgQueryErr != nil {
 				log.WithFields(f).WithError(orgQueryErr).Warnf("unable to lookup organization using SFID: %s", org.Payload.ID)
 			} else {

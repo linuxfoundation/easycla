@@ -138,3 +138,21 @@ func TestPickParentCompany(t *testing.T) {
 		t.Fatalf("expected the smallest company_id when differently formatted dates are the same instant, got %s", got)
 	}
 }
+
+func TestSortCompaniesOldestFirst(t *testing.T) {
+	newest := companyRow("a", "Acme", "", "2022-01-01T00:00:00Z")
+	oldest := companyRow("c", "Acme", "Acme Labs", "2020-01-01T00:00:00.100000+0000")
+	tieB := companyRow("b", "Acme", "", "2021-01-01T00:00:00Z")
+	tieA := companyRow("aa", "Acme", "", "2021-01-01T00:00:00.000000+0000")
+	rows := []map[string]types.AttributeValue{newest, tieB, oldest, tieA}
+
+	SortCompaniesOldestFirst(rows)
+
+	got := make([]string, 0, len(rows))
+	for _, row := range rows {
+		got = append(got, attrString(row, "company_id"))
+	}
+	if want := "c,aa,b,a"; strings.Join(got, ",") != want {
+		t.Fatalf("expected %s, got %s", want, strings.Join(got, ","))
+	}
+}

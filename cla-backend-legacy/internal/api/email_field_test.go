@@ -50,7 +50,7 @@ func TestPublicSignatureItemDropsTheDocuSignEnvelope(t *testing.T) {
 // the anonymous /v2 approval request must not inject markup into the CLA manager's e-mail (lfx-self-serve-ops#352)
 func TestRequestCompanyAllowlistBodyEscapesCallerFields(t *testing.T) {
 	payload := `<img src=x onerror=alert(1)>`
-	body := requestCompanyAllowlistBody("Boss"+payload, "Project X", "Mallory"+payload, "m@example.invalid"+payload, "Acme", "Acme Inc", "please"+payload, "https://corporate.example.invalid/c/1")
+	body := requestCompanyAllowlistBody("Boss"+payload, "Project X", "Mallory"+payload, "m@example.invalid"+payload, "Acme", "Acme Inc", "please"+payload, "https://corporate.example.invalid/c/1", "")
 	if strings.Contains(body, payload) {
 		t.Fatalf("caller-supplied markup reached the body: %s", body)
 	}
@@ -62,8 +62,34 @@ func TestRequestCompanyAllowlistBodyEscapesCallerFields(t *testing.T) {
 			t.Fatalf("stored value %q must stay intact: %s", keep, body)
 		}
 	}
-	stored := requestCompanyAllowlistBody("Boss", "Project <b>X</b>", "Mallory", "m@example.invalid", "Acme <i>Inc</i>", "id:1, name: Acme <i>Inc</i>", "hi", "https://corporate.example.invalid/c/1")
+	stored := requestCompanyAllowlistBody("Boss", "Project <b>X</b>", "Mallory", "m@example.invalid", "Acme <i>Inc</i>", "id:1, name: Acme <i>Inc</i>", "hi", "https://corporate.example.invalid/c/1", "")
 	if strings.Contains(stored, "<b>") || strings.Contains(stored, "<i>") || !strings.Contains(stored, "Project &lt;b&gt;X&lt;/b&gt;") {
 		t.Fatalf("stored project/company values must be escaped too: %s", stored)
+	}
+}
+
+// stored names must not become markup in the CLA manager added / removed e-mail (lfx-self-serve-ops#1563)
+func TestCLAManagerAccessBodyEscapesItsValues(t *testing.T) {
+	payload := `<a href="https://evil.invalid">x</a>`
+	managers := []map[string]any{{"name": "Ann" + payload, "email": "ann@example.invalid"}}
+	for _, action := range []string{"added", "removed"} {
+		body := claManagerAccessBody(action, "lfid"+payload, "Project"+payload, "Acme"+payload, managers)
+		if strings.Contains(body, payload) || strings.Contains(body, "<a ") {
+			t.Fatalf("%s: stored markup reached the body: %s", action, body)
+		}
+		if strings.Count(body, "&lt;a href=") != 5 {
+			t.Fatalf("%s: every value must be escaped (LFID, project twice, company, manager): %s", action, body)
+		}
+		if !strings.Contains(body, "&lt;ann@example.invalid&gt;") {
+			t.Fatalf("%s: the manager's address must stay readable: %s", action, body)
+		}
+	}
+	if !strings.Contains(claManagerAccessBody("removed", "u", "P", "C", nil), "You have been removed as a CLA Manager from the project: P") {
+		t.Fatal("the removed text must stay as it is")
+	}
+	address := strings.Repeat("a", 209) + "@example.org"
+	long := claManagerAccessBody("added", "u", "P", "C", []map[string]any{{"name": strings.Repeat("n", 100), "email": address}})
+	if !strings.Contains(long, "&lt;"+address+"&gt;") {
+		t.Fatalf("a long name must not cut the manager's address: %s", long)
 	}
 }

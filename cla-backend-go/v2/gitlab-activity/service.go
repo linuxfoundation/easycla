@@ -437,9 +437,10 @@ func (s *service) getGitlabOrganizationFromProjectPath(ctx context.Context, proj
 		}
 	}
 
-	gitlabOrg, err = s.gitlabOrgService.GetGitLabOrganization(ctx, gitlabOrg.OrganizationID)
-	if err != nil {
-		return nil, fmt.Errorf("fetching gitlab org : %s failed : %v", gitlabOrg.OrganizationID, err)
+	organizationID := gitlabOrg.OrganizationID
+	gitlabOrg, err = s.gitlabOrgService.GetGitLabOrganization(ctx, organizationID)
+	if err != nil || gitlabOrg == nil {
+		return nil, fmt.Errorf("fetching gitlab org : %s failed : %v", organizationID, err)
 	}
 
 	return gitlabOrg, nil

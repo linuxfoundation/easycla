@@ -51,6 +51,7 @@ import (
 	user_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 
 	acs_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/acs-service"
+	member_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 
 	"github.com/linuxfoundation/easycla/cla-backend-go/github_organizations"
@@ -63,6 +64,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 
 	lfxAuth "github.com/LF-Engineering/lfx-kit/auth"
+	"github.com/linuxfoundation/easycla/cla-backend-go/config"
 	"github.com/linuxfoundation/easycla/cla-backend-go/docs"
 	v1Repositories "github.com/linuxfoundation/easycla/cla-backend-go/repositories"
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
@@ -190,6 +192,35 @@ func enabledByEnvOrStage(envVar, stage string, defaultByStage [2]bool) bool {
 	}
 	// dev and all non-prod stages default to enabled
 	return defaultByStage[0]
+}
+
+func newMemberServiceClient(cfg config.Config) (*member_service.Client, error) {
+	if !cfg.MemberService.CreateCompanyEnabled && !cfg.ACSDirectCLARolesEnabled && !cfg.MemberService.ReadOrgEnabled && !cfg.MemberService.CatalogueSearchEnabled {
+		return nil, nil
+	}
+	return memberServiceClient(cfg)
+}
+
+// newOrgLensLiveCheck returns the "live Account" check of the Organization lens links; it has its own client when the
+// member-service flags are off, so that the lens base alone is enough for it
+func newOrgLensLiveCheck(cfg config.Config, members *member_service.Client) func(ctx context.Context, companySFID string) bool {
+	if members == nil && strings.TrimSpace(cfg.OrgLensURL) != "" {
+		var err error
+		if members, err = memberServiceClient(cfg); err != nil {
+			log.WithError(err).Warn("unable to configure member-service client for the Organization lens links: every e-mail keeps the Corporate Console link")
+		}
+	}
+	return member_service.NewLiveAccounts(members).IsLive
+}
+
+func memberServiceClient(cfg config.Config) (*member_service.Client, error) {
+	return member_service.NewClient(member_service.Config{
+		BaseURL:       cfg.MemberService.BaseURL,
+		Audience:      cfg.MemberService.Audience,
+		OAuthTokenURL: cfg.Auth0Platform.URL,
+		ClientID:      cfg.Auth0Platform.ClientID,
+		ClientSecret:  cfg.Auth0Platform.ClientSecret,
+	})
 }
 
 // apiPathLoggerWithDB creates a middleware that logs API requests to DynamoDB
@@ -430,11 +461,26 @@ func server(localMode bool) http.Handler {
 	healthService := health.New(Version, Commit, Branch, BuildDate)
 	templateService := template.NewService(stage, templateRepo, docraptorClient, awsSession)
 	v1ProjectService := service.NewService(v1CLAGroupRepo, gitV1Repository, gerritRepo, v1ProjectClaGroupRepo, usersRepo)
-	emailTemplateService := emails.NewEmailTemplateService(v1CLAGroupRepo, v1ProjectClaGroupRepo, v1ProjectService, configFile.CorporateConsoleV2URL, configFile.CorporateConsoleV2URL)
+	emailTemplateService := emails.NewEmailTemplateService(v1CLAGroupRepo, v1ProjectClaGroupRepo, v1ProjectService, configFile.CorporateConsoleV2URL, configFile.CorporateConsoleV2URL, configFile.OrgLensURL)
 	emailService := emails.NewService(emailTemplateService, v1ProjectService)
 	v2ProjectService := v2Project.NewService(v1ProjectService, v1CLAGroupRepo, v1ProjectClaGroupRepo)
 	v1CompanyService := v1Company.NewService(v1CompanyRepo, configFile.CorporateConsoleV2URL, userRepo, usersService)
 	v2CompanyService := v2Company.NewService(v1CompanyService, signaturesRepo, v1CLAGroupRepo, usersRepo, v1CompanyRepo, v1ProjectClaGroupRepo, eventsService)
+	members, memberErr := newMemberServiceClient(configFile)
+	if memberErr != nil {
+		log.WithError(memberErr).Warn("unable to configure member-service client for company creation or pending-Account screening")
+	}
+	utils.SetOrgLensLiveCheck(newOrgLensLiveCheck(configFile, members))
+	if configFile.MemberService.ReadOrgEnabled && members != nil {
+		organization_service.SetOrganizationCatalogue(members)
+	}
+	if configFile.MemberService.CatalogueSearchEnabled && members != nil {
+		organization_service.SetCatalogueSearcher(members)
+	}
+	if configFile.MemberService.CreateCompanyEnabled {
+		v2CompanyService.EnableMemberServiceCreate(members)
+		v2CompanyService.EnableCreateLock(v2Company.DynamoCreateLocks{DB: dynamodb.New(awsSession), Table: fmt.Sprintf("cla-%s-store", stage)})
+	}
 	v2CurrentUserService := v2CurrentUser.NewService()
 
 	v1RepositoriesService := v1Repositories.NewService(gitV1Repository, githubOrganizationsRepo, v1ProjectClaGroupRepo)
@@ -467,6 +513,10 @@ func server(localMode bool) http.Handler {
 	if err != nil {
 		logrus.Panic(err)
 	}
+	firstManagerCallerVerifier, err := auth.NewTrustedCallerVerifier(configFile.Auth0.Domain, configFile.Auth0.Algorithm, configFile.SelfServe.FirstManagerClientIDs, configFile.Auth0Platform.Audience)
+	if err != nil {
+		logrus.Panic(err)
+	}
 	v1ClaManagerService := cla_manager.NewService(claManagerReqRepo, v1ProjectClaGroupRepo, v1CompanyService, v1ProjectService, usersService, v1SignaturesService, eventsService, emailTemplateService, configFile.CorporateConsoleV2URL)
 	v2ClaManagerService := v2ClaManager.NewService(emailTemplateService, v1CompanyService, v1ProjectService, v1ClaManagerService, usersService, v1RepositoriesService, v2CompanyService, eventsService, v1ProjectClaGroupRepo, v1SignaturesService)
 	v1ApprovalListService := approval_list.NewService(approvalListRepo, v1ProjectClaGroupRepo, v1ProjectService, usersRepo, v1CompanyRepo, v1CLAGroupRepo, signaturesRepo, emailTemplateService, configFile.CorporateConsoleV2URL, http.DefaultClient)
@@ -481,7 +531,9 @@ func server(localMode bool) http.Handler {
 	v2ClaGroupService := cla_groups.NewService(v1ProjectService, templateService, v1ProjectClaGroupRepo, v1ClaManagerService, v1SignaturesService, metricsRepo, gerritService, v1RepositoriesService, eventsService)
 
 	v2SignService := sign.NewService(configFile.ClaAPIV4Base, configFile.ClaV1ApiURL, v1CompanyRepo, v1CLAGroupRepo, v1ProjectClaGroupRepo, v1CompanyService, v2ClaGroupService, configFile.DocuSignPrivateKey, usersService, v1SignaturesService, storeRepository, v1RepositoriesService, githubOrganizationsService, gitlabOrganizationsService, configFile.CLALandingPage, configFile.CLALogoURL, emailService, eventsService, gitlabActivityService, gitlabApp, gerritService, sssClient, sssRequired, sssEnabled)
-	v2SelfServeSignService := v2SelfServeSign.NewService(v2MyClasService, usersService, v1ProjectService, v1ProjectClaGroupRepo, storeRepository, v2SignService, v1CompanyRepo, configFile.CLAContributorv2Base)
+	v2SignService.SetMemberServiceClient(members)
+	v2SelfServeSignService := v2SelfServeSign.NewService(v2MyClasService, usersService, v1ProjectService, v1ProjectClaGroupRepo, storeRepository, v2SignService, v1CompanyRepo, configFile.CLAContributorv2Base,
+		v2SelfServeSign.WithGithubEmailRefresh(v2MyClas.NewAuth0IDPTokenService(configFile.Auth0Platform.URL, configFile.Auth0Platform.ClientID, configFile.Auth0Platform.ClientSecret)))
 
 	sessionStore, err := dynastore.New(dynastore.Path("/"), dynastore.HTTPOnly(), dynastore.TableName(configFile.SessionStoreTableName), dynastore.DynamoDB(dynamodb.New(awsSession)))
 	if err != nil {
@@ -529,7 +581,7 @@ func server(localMode bool) http.Handler {
 	v2ClaSearch.Configure(v2API, v2ClaSearchService)
 	v2MyClas.Configure(v2API, v2MyClasService, trustedCallerVerifier)
 	cla_manager.Configure(api, v1ClaManagerService, v1CompanyService, v1ProjectService, usersService, v1SignaturesService, eventsService, emailTemplateService)
-	v2ClaManager.Configure(v2API, v2ClaManagerService, v1CompanyService, configFile.LFXPortalURL, configFile.CorporateConsoleV2URL, v1ProjectClaGroupRepo, userRepo)
+	v2ClaManager.Configure(v2API, v2ClaManagerService, v1CompanyService, configFile.LFXPortalURL, configFile.CorporateConsoleV2URL, v1ProjectClaGroupRepo, userRepo, firstManagerCallerVerifier)
 	cla_groups.Configure(v2API, v2ClaGroupService, v1ProjectService, v1ProjectClaGroupRepo, eventsService)
 	sign.Configure(v2API, v2SignService, usersService)
 	v2GithubActivity.Configure(v2API, v2GithubActivityService)
@@ -618,13 +670,14 @@ func server(localMode bool) http.Handler {
 	}
 
 	apiHandler = legacyGitHubInternalTriggerHandler(apiHandler, v1SignaturesService)
+	apiHandler = recoverHandler(apiHandler)
 
 	// OTel/Datadog (OTLP -> Datadog Lambda Extension) - enabled by flag
 	if otelDatadogEnabled {
 		apiHandler = telemetry.WrapHTTPHandler(apiHandler)
 	}
 
-	return apiHandler
+	return cleanPathHandler(apiHandler)
 }
 
 // setupCORSHandler sets up the CORS logic and creates the middleware HTTP handler

@@ -96,7 +96,7 @@ func (s *snsEmail) SendEmail(subject string, body string, recipients []string) e
 		return err
 	}
 
-	log.WithFields(f).Debugf("Successfully sent SNS message. Response ID: %s", StringValue(sendResp.MessageId))
+	log.WithFields(logrus.Fields{"functionName": f["functionName"], "recipientCount": len(recipients)}).Infof("Successfully sent SNS message. Response ID: %s", StringValue(sendResp.MessageId))
 	return nil
 }
 

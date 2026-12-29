@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/aws/aws-sdk-go/service/dynamodb/dynamodbiface"
 
+	member_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 	"github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/client/organizations"
 )
@@ -106,4 +108,68 @@ func (c DynamoECLACounter) CountECLAs(ctx context.Context, companyID string) (in
 		}
 		input.ExclusiveStartKey = out.LastEvaluatedKey
 	}
+}
+
+// LatestECLA returns the newest day of the signed rows of the same partition.
+func (c DynamoECLACounter) LatestECLA(ctx context.Context, companyID string) (string, error) {
+	dates := []string{"signed_on", "user_docusign_date_signed", "date_created", "approx_date_created", "date_modified"}
+	input := &dynamodb.QueryInput{
+		TableName:                 aws.String(c.Table),
+		IndexName:                 aws.String("signature-user-ccla-company-index"),
+		KeyConditionExpression:    aws.String("signature_user_ccla_company_id = :id"),
+		FilterExpression:          aws.String("signature_signed = :signed"),
+		ExpressionAttributeValues: map[string]*dynamodb.AttributeValue{":id": {S: aws.String(companyID)}, ":signed": {BOOL: aws.Bool(true)}},
+		ProjectionExpression:      aws.String(strings.Join(dates, ", ")),
+	}
+	latest := ""
+	for {
+		out, err := c.DB.QueryWithContext(ctx, input)
+		if err != nil {
+			return "", fmt.Errorf("reading the ECLA dates of %s: %w", companyID, err)
+		}
+		for _, item := range out.Items {
+			values := make([]string, 0, len(dates))
+			for _, name := range dates {
+				if v := item[name]; v != nil {
+					values = append(values, aws.StringValue(v.S))
+				}
+			}
+			if d := signedDay(values...); d > latest {
+				latest = d
+			}
+		}
+		if len(out.LastEvaluatedKey) == 0 {
+			return latest, nil
+		}
+		input.ExclusiveStartKey = out.LastEvaluatedKey
+	}
+}
+
+// MemberAccounts is the member-service find-or-create (member_service.Client satisfies it).
+type MemberAccounts interface {
+	FindOrCreateB2BOrg(ctx context.Context, name, website string) (*member_service.B2BOrg, member_service.Action, error)
+}
+
+// MemberApex creates Accounts through member-service, the path of the company create flow; it has no dry run.
+type MemberApex struct {
+	Members MemberAccounts
+}
+
+// FindOrCreate maps the member-service answer onto the Apex contract; several Accounts on the website domain is ambiguous.
+func (m MemberApex) FindOrCreate(ctx context.Context, req ApexRequest) (*ApexResult, error) {
+	if req.DryRun {
+		return nil, errors.New("member-service find-or-create has no dry run")
+	}
+	org, action, err := m.Members.FindOrCreateB2BOrg(ctx, req.Name, req.Website)
+	if errors.Is(err, member_service.ErrAmbiguousDomain) {
+		return &ApexResult{Action: ActionAmbiguous}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res := &ApexResult{ID: org.UID, Action: string(action)}
+	if (res.Action != ActionMatched && res.Action != ActionCreated) || !IsSFID(res.ID) {
+		return nil, fmt.Errorf("member-service find-or-create: unusable answer %q %q", res.Action, res.ID)
+	}
+	return res, nil
 }

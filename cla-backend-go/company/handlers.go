@@ -23,6 +23,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/company"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
 	"github.com/linuxfoundation/easycla/cla-backend-go/user"
+	organization_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 
 	"github.com/go-openapi/runtime/middleware"
 )
@@ -73,7 +74,7 @@ func Configure(api *operations.ClaAPI, service IService, usersService users.Serv
 		reqID := utils.GetRequestID(params.XREQUESTID)
 		ctx := context.WithValue(context.Background(), utils.XREQUESTID, reqID) // nolint
 		// Persisted row when it exists, otherwise a non-persisted virtual company backed by the Salesforce org (#2751)
-		companyModel, err := service.ResolveCompany(ctx, params.CompanySFID)
+		companyModel, err := service.ResolveCompanyForCLAGroup(ctx, params.CompanySFID, utils.StringValue(params.ProjectID))
 		if err != nil {
 			msg := fmt.Sprintf("EasyCLA - 400 Bad Request - unable to get associated salesforce Organization using SFID: %s, error: %v", params.CompanySFID, err)
 			log.Warnf("%s", msg)
@@ -391,6 +392,9 @@ func Configure(api *operations.ClaAPI, service IService, usersService users.Serv
 				companyName = *params.CompanyName
 			}
 			log.Warnf("error occurred while search org %s. error = %s", companyName, err.Error())
+			if errors.Is(err, organization_service.ErrSearchFilter) {
+				return organization.NewSearchOrganizationBadRequest().WithXRequestID(reqID).WithPayload(errorResponse(err))
+			}
 			return organization.NewSearchOrganizationInternalServerError().WithXRequestID(reqID).WithPayload(errorResponse(err))
 		}
 		return organization.NewSearchOrganizationOK().WithXRequestID(reqID).WithPayload(result)

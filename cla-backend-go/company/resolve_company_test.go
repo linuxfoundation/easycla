@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-openapi/strfmt"
 	"github.com/golang/mock/gomock"
 	"github.com/linuxfoundation/easycla/cla-backend-go/company"
 	mock_company "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
@@ -43,6 +45,7 @@ type resolveHTTP struct {
 	searchBody string
 	mu         sync.Mutex
 	calls      []string
+	searches   []string
 }
 
 // snapshot of the recorded calls, taken under the lock RoundTrip appends with
@@ -61,6 +64,9 @@ func (h *resolveHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 	case r.URL.Host == resolveAuthHost && r.URL.Path == "/oauth/token":
 		response.Body = io.NopCloser(strings.NewReader(`{"access_token":"unit-test-token","token_type":"Bearer","expires_in":3600}`))
 	case r.URL.Host == resolvePlatformHost && r.URL.Path == "/organization-service/v1/orgs/search":
+		h.mu.Lock()
+		h.searches = append(h.searches, "offset="+r.URL.Query().Get("offset")+" pageSize="+r.URL.Query().Get("pageSize"))
+		h.mu.Unlock()
 		response.Body = io.NopCloser(strings.NewReader(h.searchBody))
 	case r.URL.Host == resolvePlatformHost && strings.HasPrefix(r.URL.Path, "/organization-service/v1/orgs/"):
 		body, ok := h.orgs[strings.TrimPrefix(r.URL.Path, "/organization-service/v1/orgs/")]
@@ -306,6 +312,7 @@ func TestSearchOrganizationByNameDoesNotCreate(t *testing.T) {
 			defer ctrl.Finish()
 			repo := mock_company.NewMockIRepository(ctrl)
 			notFound(repo, resolveSFID, prospectSFID)
+			repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme").Return(nil, nil)
 
 			result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme", "", includeSigningEntityName, "")
 
@@ -330,6 +337,7 @@ func TestSearchOrganizationByNameDoesNotCreate(t *testing.T) {
 		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), resolveSFID).Return(&models.Company{CompanyID: resolveCompanyID, CompanyExternalID: resolveSFID, CompanyName: "Acme"}, nil)
 		repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), resolveCompanyID).Return(true, nil)
 		notFound(repo, prospectSFID)
+		repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme").Return(nil, nil)
 
 		result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme", "", false, "")
 
@@ -344,4 +352,203 @@ func TestSearchOrganizationByNameDoesNotCreate(t *testing.T) {
 			assert.True(t, strings.HasPrefix(call, "GET "), "the search must only read from the organization service: %s", call)
 		}
 	}
+}
+
+func TestSearchOrganizationByNameBoundsParallelLookups(t *testing.T) {
+	const (
+		limit  = 32
+		listed = 4 * limit
+	)
+	rows := make([]string, 0, listed)
+	for i := 0; i < listed; i++ {
+		rows = append(rows, fmt.Sprintf(`{"ID":"001QP%013d","Name":"Acme %03d","Link":"https://acme%d.invalid"}`, i, i, i))
+	}
+	setupResolveHTTP(t, nil, `{"Data":[`+strings.Join(rows, ",")+`],"Metadata":{"TotalSize":`+fmt.Sprint(listed)+`,"Offset":0,"PageSize":1000}}`)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	repo := mock_company.NewMockIRepository(ctrl)
+	var running, peak atomic.Int32
+	repo.EXPECT().GetCompanyByExternalID(gomock.Any(), gomock.Any()).Times(listed).DoAndReturn(func(_ context.Context, id string) (*models.Company, error) {
+		now := running.Add(1)
+		for {
+			seen := peak.Load()
+			if now <= seen || peak.CompareAndSwap(seen, now) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		running.Add(-1)
+		return nil, &utils.CompanyNotFound{CompanySFID: id}
+	})
+	repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme").Return(nil, nil)
+
+	result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme", "", false, "")
+
+	require.NoError(t, err)
+	assert.Len(t, result.List, listed)
+	assert.LessOrEqual(t, int(peak.Load()), limit)
+}
+
+func TestSearchOrganizationByNameStopsAtTheResultLimit(t *testing.T) {
+	const limit = 1000
+	rows := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		rows = append(rows, fmt.Sprintf(`{"ID":"001QP%013d","Name":"Acme %04d","Link":"https://acme%d.invalid"}`, i, i, i))
+	}
+	transport := setupResolveHTTP(t, nil, `{"Data":[`+strings.Join(rows, ",")+`],"Metadata":{"TotalSize":2500,"Offset":0,"PageSize":1000}}`)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	repo := mock_company.NewMockIRepository(ctrl)
+	repo.EXPECT().GetCompanyByExternalID(gomock.Any(), gomock.Any()).Times(limit).DoAndReturn(func(_ context.Context, id string) (*models.Company, error) {
+		return nil, &utils.CompanyNotFound{CompanySFID: id}
+	})
+	repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme").Return(nil, nil)
+
+	result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme", "", false, "")
+
+	require.NoError(t, err)
+	assert.Len(t, result.List, limit)
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	assert.Equal(t, []string{"offset=0 pageSize=1000"}, transport.searches, "a broad search reads one page of the organization service")
+}
+
+func TestSearchOrganizationByNameReadsTheAccountOfANewCompanyBeyondTheLimit(t *testing.T) {
+	const (
+		newSFID      = "001QP00001AbCdEfGH"
+		newCompanyID = "5d2c4f1a-7b3e-4c9d-8a6f-1e2d3c4b5a69"
+	)
+	setupResolveHTTP(t, map[string]string{newSFID: `{"ID":"` + newSFID + `","Name":"Acme New","Link":"https://acmenew.invalid","SalesforceB2BAccountID":"b2b-new"}`},
+		`{"Data":[{"ID":"`+resolveSFID+`","Name":"Acme Corp","Link":"https://acme.invalid"}],"Metadata":{"TotalSize":2500,"Offset":0,"PageSize":1000}}`)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	repo := mock_company.NewMockIRepository(ctrl)
+	repo.EXPECT().GetCompanyByExternalID(gomock.Any(), resolveSFID).Return(nil, &utils.CompanyNotFound{CompanySFID: resolveSFID})
+	repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(&models.Company{CompanyID: newCompanyID, CompanyExternalID: newSFID, CompanyName: "Acme New", Created: strfmt.DateTime(time.Now().Add(-5 * time.Minute))}, nil)
+	repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil)
+
+	result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme New", "", false, "")
+
+	require.NoError(t, err)
+	require.Len(t, result.List, 2)
+	added := result.List[1]
+	assert.Equal(t, newSFID, added.OrganizationID)
+	assert.Equal(t, "https://acmenew.invalid", added.OrganizationWebsite, "the row of a cut search carries what the organization service knows")
+	require.NotNil(t, added.HasB2bAccount)
+	assert.True(t, *added.HasB2bAccount)
+}
+
+func TestSearchOrganizationByNameAddsNewCompanyNotListed(t *testing.T) {
+	const (
+		newSFID      = "001QP00001AbCdEfGH"
+		newCompanyID = "5d2c4f1a-7b3e-4c9d-8a6f-1e2d3c4b5a69"
+	)
+	transport := setupResolveHTTP(t, nil, `{"Data":[`+
+		`{"ID":"`+resolveSFID+`","Name":"Acme Corp","Link":"https://acme.invalid","SigningEntityName":["Acme Labs"],"SalesforceB2BAccountID":"b2b-acme"}`+
+		`],"Metadata":{"TotalSize":1,"Offset":0,"PageSize":1000}}`)
+	row := func(externalID string, age time.Duration) *models.Company {
+		return &models.Company{CompanyID: newCompanyID, CompanyExternalID: externalID, CompanyName: "Acme New", SigningEntityName: "Acme New Inc", Created: strfmt.DateTime(time.Now().Add(-age))}
+	}
+	search := func(t *testing.T, name, website, filter string, includeSigningEntityName bool, expect func(repo *mock_company.MockIRepository)) []*models.Org {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		repo := mock_company.NewMockIRepository(ctrl)
+		repo.EXPECT().GetCompanyByExternalID(gomock.Any(), resolveSFID).Return(nil, &utils.CompanyNotFound{CompanySFID: resolveSFID})
+		expect(repo)
+		result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), name, website, includeSigningEntityName, filter)
+		require.NoError(t, err)
+		return result.List
+	}
+	for _, includeSigningEntityName := range []bool{false, true} {
+		t.Run(fmt.Sprintf("created minutes ago, includeSigningEntityName=%t", includeSigningEntityName), func(t *testing.T) {
+			list := search(t, " Acme New ", "", "", includeSigningEntityName, func(repo *mock_company.MockIRepository) {
+				repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(row(newSFID, 5*time.Minute), nil)
+				repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(true, nil)
+			})
+			require.Len(t, list, 2)
+			assert.Equal(t, resolveSFID, list[0].OrganizationID)
+			assert.Equal(t, newSFID, list[1].OrganizationID)
+			assert.Equal(t, "Acme New", list[1].OrganizationName)
+			assert.True(t, *list[1].CclaEnabled)
+			require.NotNil(t, list[1].HasB2bAccount)
+			assert.False(t, *list[1].HasB2bAccount, "a B2B account is only reported once the organization service lists it")
+			if includeSigningEntityName {
+				assert.Equal(t, []string{"Acme New Inc"}, list[1].SigningEntityNames)
+			} else {
+				assert.Empty(t, list[1].SigningEntityNames)
+			}
+		})
+	}
+	notAdded := map[string]*models.Company{
+		"already listed under the 15-character id": row(resolveShortSFID, 5*time.Minute),
+		"older than the window":                    row(newSFID, 25*time.Hour),
+		"no creation time":                         {CompanyID: newCompanyID, CompanyExternalID: newSFID, CompanyName: "Acme New"},
+		"legacy id":                                row("lfoG2DJ5TSL5x3It1V", 5*time.Minute),
+		"no external id":                           row("", 5*time.Minute),
+		"no company of that name":                  nil,
+	}
+	for name, found := range notAdded {
+		t.Run(name, func(t *testing.T) {
+			list := search(t, "Acme New", "", "", false, func(repo *mock_company.MockIRepository) {
+				repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(found, nil)
+			})
+			require.Len(t, list, 1)
+			assert.Equal(t, resolveSFID, list[0].OrganizationID)
+		})
+	}
+	t.Run("a failed lookup leaves the organization service results", func(t *testing.T) {
+		list := search(t, "Acme New", "", "", false, func(repo *mock_company.MockIRepository) {
+			repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(nil, errors.New("dynamodb unavailable"))
+		})
+		require.Len(t, list, 1)
+	})
+	t.Run("listed accounts are compared by their canonical id", func(t *testing.T) {
+		const canonical, short, lowered = "001QP00001AbCdEYAV", "001QP00001AbCdE", "001qp00001abcdeyav"
+		listed := func(signingEntities string) string {
+			return `{"Data":[{"ID":"` + canonical + `","Name":"Acme New Listed","Link":"https://acme-new.invalid","SigningEntityName":[` + signingEntities + `],"SalesforceB2BAccountID":"b2b-new"}],"Metadata":{"TotalSize":1,"Offset":0,"PageSize":1000}}`
+		}
+		original := transport.searchBody
+		defer func() { transport.searchBody = original }()
+		for _, tc := range []struct {
+			name                     string
+			rowID, signingEntities   string
+			includeSigningEntityName bool
+			listedLookups            int
+			wantSigningEntityNames   []string
+		}{
+			{name: "another letter case of the 18-character id", rowID: lowered, listedLookups: 1},
+			{name: "the 15-character id", rowID: short, listedLookups: 1},
+			{name: "listed with its signing entities", rowID: canonical, signingEntities: `"Acme New Corp"`, includeSigningEntityName: true, listedLookups: 1, wantSigningEntityNames: []string{"Acme New Corp"}},
+			{name: "listed without signing entities yet keeps the listed record, which is not looked up", rowID: lowered, includeSigningEntityName: true, wantSigningEntityNames: []string{"Acme New Inc"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				transport.searchBody = listed(tc.signingEntities)
+				ctrl := gomock.NewController(t)
+				defer ctrl.Finish()
+				repo := mock_company.NewMockIRepository(ctrl)
+				found := row(tc.rowID, 5*time.Minute)
+				repo.EXPECT().GetCompanyByExternalID(gomock.Any(), canonical).Return(found, nil).Times(tc.listedLookups)
+				repo.EXPECT().GetCompanyByName(gomock.Any(), "Acme New").Return(found, nil)
+				repo.EXPECT().IsCCLAEnabledForCompany(gomock.Any(), newCompanyID).Return(false, nil).Times(1)
+				repo.EXPECT().GetCompaniesByExternalID(gomock.Any(), tc.rowID, true).Return([]*models.Company{found}, nil).Times(tc.listedLookups)
+
+				result, err := newResolveService(repo).SearchOrganizationByName(context.Background(), "Acme New", "", tc.includeSigningEntityName, "")
+
+				require.NoError(t, err)
+				require.Len(t, result.List, 1, "one account, one row")
+				assert.Equal(t, canonical, result.List[0].OrganizationID)
+				assert.Equal(t, "Acme New Listed", result.List[0].OrganizationName)
+				assert.Equal(t, "https://acme-new.invalid", result.List[0].OrganizationWebsite)
+				require.NotNil(t, result.List[0].HasB2bAccount)
+				assert.True(t, *result.List[0].HasB2bAccount, "the organization service lists the account with a B2B id")
+				assert.Equal(t, tc.wantSigningEntityNames, result.List[0].SigningEntityNames)
+			})
+		}
+	})
+	t.Run("only a pure name search looks up the name", func(t *testing.T) {
+		none := func(*mock_company.MockIRepository) {}
+		require.Len(t, search(t, "", "acme.invalid", "", false, none), 1)
+		require.Len(t, search(t, "Acme New", "acme.invalid", "", false, none), 1)
+		require.Len(t, search(t, "Acme New", "", "name eq Acme New", false, none), 1)
+	})
 }

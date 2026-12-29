@@ -43,6 +43,7 @@ func isValidUser(claUser *user.CLAUser) bool {
 
 // Configure is the API handler routine for the CLA manager routes
 func Configure(api *operations.ClaAPI, service IService, companyService company.IService, projectService service2.Service, usersService users.Service, sigService signatures.SignatureService, eventsService events.Service, emailSvc emails.EmailTemplateService) { // nolint
+	configureOrgLens(api, companyService, projectService, utils.GetOrgLensURLContext)
 	api.ClaManagerCreateCLAManagerRequestHandler = cla_manager.CreateCLAManagerRequestHandlerFunc(func(params cla_manager.CreateCLAManagerRequestParams, claUser *user.CLAUser) middleware.Responder {
 		reqID := utils.GetRequestID(params.XREQUESTID)
 		ctx := context.WithValue(context.Background(), utils.XREQUESTID, reqID) // nolint
@@ -207,6 +208,7 @@ func Configure(api *operations.ClaAPI, service IService, companyService company.
 					RecipientName:    manager.Username,
 					RecipientAddress: manager.LfEmail.String(),
 					CompanyName:      companyModel.CompanyName,
+					CompanySFID:      companyModel.CompanyExternalID,
 				},
 				RequesterName:  params.Body.UserName,
 				RequesterEmail: params.Body.UserEmail,
@@ -383,6 +385,7 @@ func Configure(api *operations.ClaAPI, service IService, companyService company.
 					RecipientName:    manager.Username,
 					RecipientAddress: manager.LfEmail.String(),
 					CompanyName:      companyModel.CompanyName,
+					CompanySFID:      companyModel.CompanyExternalID,
 				},
 				RequesterName:  request.UserName,
 				RequesterEmail: request.UserEmail,
@@ -395,6 +398,7 @@ func Configure(api *operations.ClaAPI, service IService, companyService company.
 				RecipientName:    request.UserName,
 				RecipientAddress: request.UserEmail,
 				CompanyName:      companyModel.CompanyName,
+				CompanySFID:      companyModel.CompanyExternalID,
 			},
 		}, claGroupModel)
 
@@ -498,6 +502,7 @@ func Configure(api *operations.ClaAPI, service IService, companyService company.
 					RecipientName:    manager.Username,
 					RecipientAddress: manager.LfEmail.String(),
 					CompanyName:      companyModel.CompanyName,
+					CompanySFID:      companyModel.CompanyExternalID,
 				},
 				RequesterName:  request.UserName,
 				RequesterEmail: request.UserEmail,
@@ -509,6 +514,7 @@ func Configure(api *operations.ClaAPI, service IService, companyService company.
 			RecipientName:    request.UserName,
 			RecipientAddress: request.UserEmail,
 			CompanyName:      companyModel.CompanyName,
+			CompanySFID:      companyModel.CompanyExternalID,
 		}, claGroupModel)
 
 		return cla_manager.NewCreateCLAManagerRequestOK().WithPayload(request)
@@ -934,6 +940,8 @@ func sendRequestAccessEmailToCLAManagers(emailSvc emails.EmailTemplateService, e
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: New CLA Manager Access Request for %s on %s", companyName, projectName)
 	recipients := []string{emailParams.RecipientAddress}
+	emailParams.CLAGroupID = claGroupModel.ProjectID
+	emailParams.CLAGroupName = claGroupModel.ProjectName
 	body, err := emails.RenderRequestAccessToCLAManagersTemplate(
 		emailSvc, claGroupModel.Version, claGroupModel.ProjectExternalID, emailParams)
 	if err != nil {
@@ -955,6 +963,8 @@ func sendRequestApprovedEmailToCLAManagers(emailSvc emails.EmailTemplateService,
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: CLA Manager Access Approval Notice for %s", projectName)
 	recipients := []string{emailParams.RecipientAddress}
+	emailParams.CLAGroupID = claGroupModel.ProjectID
+	emailParams.CLAGroupName = claGroupModel.ProjectName
 	body, err := emails.RenderRequestApprovedToCLAManagersTemplate(emailSvc, claGroupModel.Version, claGroupModel.ProjectExternalID, emailParams)
 	if err != nil {
 		log.Warnf("rendering email template : %s failed : %v", emails.RequestApprovedToCLAManagersTemplateName, err)
@@ -974,6 +984,8 @@ func sendRequestApprovedEmailToRequester(emailSvc emails.EmailTemplateService, e
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: New CLA Manager Access Approved for %s", projectName)
 	recipients := []string{emailParams.RecipientAddress}
+	emailParams.CLAGroupID = claGroupModel.ProjectID
+	emailParams.CLAGroupName = claGroupModel.ProjectName
 	body, err := emails.RenderRequestApprovedToRequesterTemplate(emailSvc, claGroupModel.Version, claGroupModel.ProjectExternalID, emailParams)
 	if err != nil {
 		log.Warnf("email template : %s failed rendering : %s", emails.RequestApprovedToRequesterTemplateName, err)
@@ -993,6 +1005,8 @@ func sendRequestDeniedEmailToCLAManagers(emailSvc emails.EmailTemplateService, e
 	// subject string, body string, recipients []string
 	subject := fmt.Sprintf("EasyCLA: CLA Manager Access Denied Notice for %s", projectName)
 	recipients := []string{emailParams.RecipientAddress}
+	emailParams.CLAGroupID = claGroupModel.ProjectID
+	emailParams.CLAGroupName = claGroupModel.ProjectName
 	body, err := emails.RenderRequestDeniedToCLAManagersTemplate(emailSvc, claGroupModel.Version, claGroupModel.ProjectExternalID, emailParams)
 
 	if err != nil {
@@ -1015,7 +1029,8 @@ func sendRequestDeniedEmailToRequester(emailSvc emails.EmailTemplateService, ema
 	subject := fmt.Sprintf("EasyCLA: New CLA Manager Access Denied for %s", projectName)
 	recipients := []string{emailParams.RecipientAddress}
 	body, err := emails.RenderRequestDeniedToRequesterTemplate(emailSvc, claGroupModel.Version, claGroupModel.ProjectExternalID, emails.RequestDeniedToRequesterTemplateParams{
-		CommonEmailParams: emailParams,
+		CommonEmailParams:      emailParams,
+		CLAGroupTemplateParams: emails.CLAGroupTemplateParams{CLAGroupID: claGroupModel.ProjectID, CLAGroupName: claGroupModel.ProjectName},
 	})
 	if err != nil {
 		log.Warnf("email template rendering %s failed : %v", emails.RequestDeniedToRequesterTemplateName, err)

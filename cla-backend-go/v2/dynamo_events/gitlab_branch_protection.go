@@ -109,7 +109,7 @@ func (s *service) enableBranchProtectionForGitLabOrg(ctx context.Context, newGit
 		// acquire a worker token to create a new goroutine
 		workerTokens <- struct{}{}
 		// Update the branch protection in a go routine...
-		eg.Go(func() error {
+		eg.Go(contained(f, "enable GitLab branch protection", func() error {
 			defer func() {
 				<-workerTokens // release the workerToken
 			}()
@@ -130,7 +130,7 @@ func (s *service) enableBranchProtectionForGitLabOrg(ctx context.Context, newGit
 				return fmt.Errorf("enabling branch protection for pattern : %s, failed : %v", gitlabDefaultBranch.Name, err)
 			}
 			return nil
-		})
+		}))
 	}
 
 	// Wait for the go routines to finish

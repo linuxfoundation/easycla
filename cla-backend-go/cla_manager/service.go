@@ -5,6 +5,7 @@ package cla_manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	service2 "github.com/linuxfoundation/easycla/cla-backend-go/project/service"
@@ -26,6 +27,9 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 	v2UserService "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 )
+
+// ErrSignatureNotFound is returned when the signature disappears between its lookup and the ACL write
+var ErrSignatureNotFound = errors.New("signature not found")
 
 // IService interface defining the functions for the company service
 type IService interface {
@@ -238,6 +242,12 @@ func (s service) AddClaManager(ctx context.Context, authUser *auth.User, company
 	if aclErr != nil {
 		return nil, aclErr
 	}
+	// Nothing below may run unless the ACL write landed: the company access, e-mails and event would announce
+	// a manager the signature does not have
+	if addedSignature == nil {
+		log.WithFields(f).Warnf("AddCLAManager - signature: %s not found for the ACL write", sigModel.SignatureID)
+		return nil, ErrSignatureNotFound
+	}
 
 	// Update the company ACL record in EasyCLA
 	companyACLError := s.companyService.AddUserToCompanyAccessList(ctx, companyID, LFID)
@@ -253,6 +263,7 @@ func (s service) AddClaManager(ctx context.Context, authUser *auth.User, company
 				RecipientName:    manager.Username,
 				RecipientAddress: manager.LfEmail.String(),
 				CompanyName:      companyModel.CompanyName,
+				CompanySFID:      companyModel.CompanyExternalID,
 			},
 			Name:        userModel.Username,
 			Email:       userModel.LfEmail.String(),
@@ -264,6 +275,7 @@ func (s service) AddClaManager(ctx context.Context, authUser *auth.User, company
 		RecipientName:    userModel.Username,
 		RecipientAddress: userModel.LfEmail.String(),
 		CompanyName:      companyModel.CompanyName,
+		CompanySFID:      companyModel.CompanyExternalID,
 	}, claGroupModel, projectSFID)
 
 	// Send an event
@@ -378,6 +390,7 @@ func (s service) RemoveClaManager(ctx context.Context, authUser *auth.User, comp
 				RecipientName:    manager.Username,
 				RecipientAddress: manager.LfEmail.String(),
 				CompanyName:      companyModel.CompanyName,
+				CompanySFID:      companyModel.CompanyExternalID,
 			},
 			Name:  userModel.LfUsername,
 			Email: userModel.LfEmail.String(),
@@ -389,6 +402,7 @@ func (s service) RemoveClaManager(ctx context.Context, authUser *auth.User, comp
 		RecipientName:    userModel.LfUsername,
 		RecipientAddress: userModel.LfEmail.String(),
 		CompanyName:      companyModel.CompanyName,
+		CompanySFID:      companyModel.CompanyExternalID,
 	}, claGroupModel, claManagers)
 
 	// Send an event
@@ -469,7 +483,8 @@ func (s service) sendClaManagerAddedEmailToUser(emailSvc emails.EmailTemplateSer
 	subject := fmt.Sprintf("EasyCLA: Added as CLA Manager for Project :%s", claGroupModel.ProjectName)
 	recipients := []string{emailParams.RecipientAddress}
 	body, err := emails.RenderClaManagerAddedEToUserTemplate(emailSvc, claGroupModel.Version, projectSFID, emails.ClaManagerAddedEToUserTemplateParams{
-		CommonEmailParams: emailParams,
+		CommonEmailParams:      emailParams,
+		CLAGroupTemplateParams: emails.CLAGroupTemplateParams{CLAGroupID: claGroupModel.ProjectID, CLAGroupName: claGroupModel.ProjectName},
 	})
 	if err != nil {
 		log.Warnf("email template render : %s failed : %v", emails.ClaManagerAddedEToUserTemplateName, err)

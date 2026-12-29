@@ -49,6 +49,18 @@ func withSession(ctx context.Context, s Session) context.Context {
 	return context.WithValue(ctx, sessionKey, s)
 }
 
+// sessionID returns the id of the cla-sid cookie when it is one this middleware issued, otherwise a new one:
+// the id is used as a key of the store table, which holds other rows too
+func sessionID(r *http.Request) string {
+	if c, err := r.Cookie("cla-sid"); err == nil {
+		sid := strings.TrimSpace(c.Value)
+		if id, parseErr := uuid.Parse(sid); parseErr == nil && id.String() == sid {
+			return sid
+		}
+	}
+	return uuid.New().String()
+}
+
 // SessionMiddleware attaches a server-side session to request context and persists
 // it to the configured KVStore.
 //
@@ -61,14 +73,7 @@ func withSession(ctx context.Context, s Session) context.Context {
 func SessionMiddleware(kv *store.KVStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Load or create session id.
-			sid := ""
-			if c, err := r.Cookie("cla-sid"); err == nil {
-				sid = strings.TrimSpace(c.Value)
-			}
-			if sid == "" {
-				sid = uuid.New().String()
-			}
+			sid := sessionID(r)
 
 			sess := make(Session)
 

@@ -16,7 +16,7 @@ import (
 	"github.com/linuxfoundation/easycla/cla-backend-go/utils"
 
 	"github.com/go-openapi/swag"
-	"github.com/google/go-github/v37/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/github_organizations"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
@@ -217,6 +217,11 @@ func (a *autoEnableServiceProvider) AutoEnabledForGithubOrg(f logrus.Fields, git
 func (a *autoEnableServiceProvider) NotifyCLAManagerForRepos(claGroupID string, repos []*models.GithubRepository) error {
 	if len(repos) == 0 {
 		log.Warnf("NotifyCLAManagerForRepos no repos to notify for, can't continue")
+		return nil
+	}
+
+	if a.claService == nil {
+		log.Warnf("NotifyCLAManagerForRepos has no CLA service, the cla managers of the claGroup : %s are not notified", claGroupID)
 		return nil
 	}
 

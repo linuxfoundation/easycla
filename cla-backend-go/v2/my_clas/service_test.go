@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -336,6 +337,65 @@ func TestAuthorizeIdentityViaAuth0(t *testing.T) {
 	assert.Equal(t, []int64{777}, allowed.GitlabIDs)
 	assert.Equal(t, []string{"someone-gl", "Someone-GL"}, allowed.GitlabUsernames)
 	assert.Equal(t, []string{"githubId:99"}, skipped)
+}
+
+// GitLab accounts linked through lfxOne's "gitlab" custom social connection arrive from Auth0 as
+// provider "oauth2" with a "gitlab|"-prefixed user ID - exercised through the real Auth0 client
+func TestAuthorizeIdentityViaAuth0GitlabOAuth2Connection(t *testing.T) {
+	tests := []struct {
+		name          string
+		connection    string
+		nickname      string
+		wantIDs       []int64
+		wantUsernames []string
+		wantSkipped   []string
+	}{
+		{
+			name:          "exact connection accepts owned keys",
+			connection:    "gitlab",
+			nickname:      "someone-gl",
+			wantIDs:       []int64{4242},
+			wantUsernames: []string{"someone-gl", "Someone-GL"},
+			wantSkipped:   []string{"email:nobody@example.org", "gitlabId:9999", "gitlabUsername:stranger-gl"},
+		},
+		{
+			name:        "different connection casing rejects GitLab keys",
+			connection:  "GitLab",
+			nickname:    "someone-gl",
+			wantSkipped: []string{"email:nobody@example.org", "gitlabId:4242", "gitlabId:9999", "gitlabUsername:Someone-GL", "gitlabUsername:stranger-gl"},
+		},
+		{
+			name:        "empty nickname still accepts owned ID",
+			connection:  "gitlab",
+			wantIDs:     []int64{4242},
+			wantSkipped: []string{"email:nobody@example.org", "gitlabId:9999", "gitlabUsername:Someone-GL", "gitlabUsername:stranger-gl"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenCalls := 0
+			server := newAuth0TestServer(t, &tokenCalls, http.StatusOK,
+				fmt.Sprintf(`{"identities":[
+					{"provider":"github","user_id":30514950,"profileData":{"nickname":"ah-med"}},
+					{"provider":"oauth2","connection":%q,"user_id":"gitlab|4242","profileData":{"nickname":%q}}
+				]}`, tt.connection, tt.nickname))
+			svc := newTestService(&fakeRepo{}, nil, &fakeSignatures{}, &fakeCompanies{}, &fakeClaGroups{})
+			svc.auth0Identities = NewAuth0IdentityService(server.URL+"/oauth/token", "id", "secret")
+			require.NotNil(t, svc.auth0Identities)
+
+			allowed, skipped, err := svc.AuthorizeIdentity(context.Background(), &Caller{Username: "someone"}, &Identity{
+				Emails:          []string{"nobody@example.org"},
+				GithubIDs:       []int64{30514950},
+				GitlabIDs:       []int64{4242, 9999},
+				GitlabUsernames: []string{"Someone-GL", "stranger-gl"},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantIDs, allowed.GitlabIDs)
+			assert.Equal(t, tt.wantUsernames, allowed.GitlabUsernames)
+			assert.Equal(t, []int64{30514950}, allowed.GithubIDs)
+			assert.Equal(t, tt.wantSkipped, skipped)
+		})
+	}
 }
 
 func TestAuthorizeIdentitySelfRecordShortCircuit(t *testing.T) {
@@ -878,6 +938,7 @@ func TestGetMyClasIclaValidity(t *testing.T) {
 	assert.True(t, valid.PdfAvailable)
 	assert.True(t, valid.Approved)
 	assert.Equal(t, int64(2), valid.DocumentMajorVersion)
+	assert.Empty(t, valid.CclaSignatureID, "ICLAs carry no covering CCLA")
 
 	invalidated := result.Clas[byID["sig-2"]]
 	assert.False(t, invalidated.Valid)
@@ -888,7 +949,7 @@ func TestGetMyClasIclaValidity(t *testing.T) {
 func TestGetMyClasEclaValidity(t *testing.T) {
 	userA := &v1Models.User{UserID: "user-a", LfUsername: "someone"}
 	companies := &fakeCompanies{byID: map[string]*v1Models.Company{
-		"company-1": {CompanyID: "company-1", CompanyName: "Good Corp", SigningEntityName: "Good Corp LLC"},
+		"company-1": {CompanyID: "company-1", CompanyExternalID: "0014100000Te1EXAAA", CompanyName: "Good Corp", SigningEntityName: "Good Corp LLC"},
 		"company-2": {CompanyID: "company-2", CompanyName: "Sanctioned Corp", IsSanctioned: true},
 		"company-3": {CompanyID: "company-3", CompanyName: "No CCLA Corp"},
 	}}
@@ -930,6 +991,10 @@ func TestGetMyClasEclaValidity(t *testing.T) {
 	assert.Equal(t, "Good Corp", covered.CompanyName)
 	assert.Equal(t, "Good Corp LLC", covered.SigningEntityName)
 	assert.Equal(t, "company-1", covered.CompanyID)
+	assert.Equal(t, "0014100000Te1EXAAA", covered.CompanySFID)
+	assert.Empty(t, byID["sig-3"].CompanySFID, "a company with no external id omits it")
+	assert.Equal(t, "ccla-1", covered.CclaSignatureID)
+	assert.Empty(t, byID["sig-3"].CclaSignatureID, "no covering CCLA omits it")
 
 	assert.False(t, byID["sig-2"].Valid, "sanctioned company invalidates the ECLA")
 	assert.Equal(t, models.MyClaStatusRevoked, byID["sig-2"].Status)
@@ -940,6 +1005,7 @@ func TestGetMyClasEclaValidity(t *testing.T) {
 	assert.False(t, byID["sig-5"].Valid, "unknown company invalidates the ECLA")
 	assert.Equal(t, models.MyClaStatusUnknown, byID["sig-5"].Status)
 	assert.Empty(t, byID["sig-5"].CompanyName)
+	assert.Empty(t, byID["sig-5"].CompanySFID)
 }
 
 func TestGetMyClasEclaNotOnCurrentApprovalList(t *testing.T) {

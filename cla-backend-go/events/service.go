@@ -281,7 +281,7 @@ func (s *service) loadSFProject(ctx context.Context, args *LogEventArgs) error {
 			args.ParentProjectSFID = project.ID
 			args.ParentProjectName = project.Name
 		}
-	} else {
+	} else if args.ProjectSFID != "" {
 		log.WithFields(f).Warnf("project sfid %s was not set properly can't set parent project fields in event", args.ProjectSFID)
 	}
 

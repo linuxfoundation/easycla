@@ -45,6 +45,7 @@ import (
 	organizationService "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service"
 	orgModels "github.com/linuxfoundation/easycla/cla-backend-go/v2/organization-service/models"
 
+	memberService "github.com/linuxfoundation/easycla/cla-backend-go/v2/member-service"
 	projectService "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service"
 	userService "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 
@@ -84,6 +85,7 @@ type ProjectRepo interface {
 
 // Service interface defines the sign service methods
 type Service interface {
+	SetMemberServiceClient(client *memberService.Client)
 	VoidEnvelope(ctx context.Context, envelopeID, message string) error
 	PrepareSignRequest(ctx context.Context, signRequest *DocuSignEnvelopeRequest) (*DocusignEnvelopeResponse, error)
 	GetSignURL(email, recipientID, userName, clientUserId, envelopeID, returnURL string) (string, error)
@@ -129,6 +131,7 @@ type service struct {
 	gitlabApp             *gitlab_api.App
 	gerritService         gerrits.Service
 	sssClient             *sss.Client
+	memberClient          *memberService.Client
 	sssRequired           bool
 	sssEnabled            bool
 	complianceCache       map[string]complianceCacheEntry
@@ -186,7 +189,7 @@ type requestCorporateSignatureInput struct {
 
 func validateCorporateSignatureInput(input *models.CorporateSignatureInput) error {
 	if input.SendAsEmail {
-		log.Debugf("input.AuthorityName validation %s", input.AuthorityName)
+		log.Debug("input.AuthorityName validation")
 		if strings.TrimSpace(input.AuthorityName) == "" {
 			log.Warn("error in input.AuthorityName ")
 			return errors.New("require authority_name")
@@ -246,8 +249,6 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 		"projectSFID":        input.ProjectSfid,
 		"companySFID":        input.CompanySfid,
 		"signingEntityName":  input.SigningEntityName,
-		"authorityName":      input.AuthorityName,
-		"authorityEmail":     input.AuthorityEmail.String(),
 		"sendAsEmail":        input.SendAsEmail,
 		"returnURL":          input.ReturnURL,
 		"expectedCLAGroupID": expectedCLAGroupID,
@@ -270,7 +271,7 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 	// 1. Resolve the company: the persisted row, or a transient (not yet persisted) model backed by the
 	// platform organization when this is the organization's first CCLA - the row is created later, inside
 	// requestCorporateSignature, only after every validation passed (#2751)
-	comp, err := ResolveSigningCompany(ctx, s.companyRepo, utils.StringValue(input.CompanySfid), input.SigningEntityName)
+	comp, err := ResolveSigningCompanyForCLAGroup(ctx, s.companyRepo, utils.StringValue(input.CompanySfid), input.SigningEntityName, expectedCLAGroupID)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warn("unable to resolve the signing company")
 		return nil, err
@@ -424,8 +425,19 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 
 	// Email flow
 	var authoritySignatoryGranted, directSignatoryGranted bool
-	if input.SendAsEmail {
-		log.WithFields(f).Debugf("Sending request as an email to: %s...", input.AuthorityEmail.String())
+	var directGrant *acsService.OrgGrant
+	if acsService.DirectCLARolesEnabled() {
+		signatoryEmail := currentUserEmail
+		if input.SendAsEmail {
+			signatoryEmail = input.AuthorityEmail.String()
+		}
+		directGrant, err = prepareDirectUserForSigningFn(ctx, signatoryEmail, utils.StringValue(input.CompanySfid), utils.StringValue(input.ProjectSfid))
+		if err != nil {
+			log.WithFields(f).WithError(err).Warn("unable to assign the signatory's ACS grant")
+			return nil, err
+		}
+	} else if input.SendAsEmail {
+		log.WithFields(f).Debug("Sending request as an email to the authority...")
 		// this would be used only in case of cla-signatory
 		authoritySignatoryGranted, err = prepareUserForSigningFn(ctx, input.AuthorityEmail.String(), utils.StringValue(input.CompanySfid), utils.StringValue(input.ProjectSfid), input.SigningEntityName)
 		if err != nil {
@@ -444,7 +456,7 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 				return nil, err
 			}
 
-			log.WithFields(f).Debugf("User already has role assigned: %s", currentUserEmail)
+			log.WithFields(f).Debug("User already has role assigned")
 		}
 	}
 
@@ -459,6 +471,7 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 	}, comp, proj, lfUsername, currentUserEmail)
 
 	if err != nil {
+		rollbackDirectSignatoryGrant(ctx, f, directGrant)
 		rollbackSignatoryGrants(ctx, f, input.AuthorityEmail.String(), currentUserEmail, utils.StringValue(input.CompanySfid), utils.StringValue(input.ProjectSfid), authoritySignatoryGranted, directSignatoryGranted)
 		log.WithFields(f).WithError(err).Warnf("unable to request corporate signature")
 		return nil, err
@@ -471,7 +484,7 @@ func (s *service) requestCorporateSignatureWithExpectedCLAGroup(ctx context.Cont
 		log.WithFields(f).WithError(companyACLError).Warnf("Unable to add user with LFID: %s to company ACL, companyID: %s", lfUsername, *input.CompanySfid)
 	}
 
-	log.WithFields(f).Debugf("Returning Signature: %+v", signature)
+	log.WithFields(f).Debugf("Returning Signature: %s", signature.SignatureID)
 
 	return &models.CorporateSignatureOutput{
 		SignURL:     signature.SignatureSignURL,
@@ -517,9 +530,18 @@ func ResolveSigningCompany(ctx context.Context, companyRepo SigningCompanyReader
 	if orgClient == nil {
 		return nil, err
 	}
-	org, orgErr := orgClient.GetOrganization(ctx, companySFID)
+	org, orgErr := orgClient.ReadOrganization(ctx, companySFID)
 	if orgErr != nil {
 		if _, ok := orgErr.(*organizations.GetOrgNotFound); ok {
+			if sfid := organizationService.CatalogueAccountID(companySFID); sfid != "" && signingEntityName == "" {
+				stored, storedErr := companyRepo.GetCompanyByExternalID(ctx, sfid)
+				if storedErr == nil {
+					return stored, nil
+				}
+				if _, missing := storedErr.(*utils.CompanyNotFound); !missing {
+					return nil, storedErr
+				}
+			}
 			log.WithFields(f).Debug("no company row and no organization for the SFID")
 			return nil, err
 		}
@@ -561,6 +583,22 @@ func ResolveSigningCompany(ctx context.Context, companyRepo SigningCompanyReader
 	}, nil
 }
 
+// SigningCompanyCLAGroupReader is the company lookup surface ResolveSigningCompanyForCLAGroup needs
+type SigningCompanyCLAGroupReader interface {
+	SigningCompanyReader
+	GetCompanyByExternalIDForCLAGroup(ctx context.Context, companySFID, claGroupID string) (*v1Models.Company, error)
+}
+
+// ResolveSigningCompanyForCLAGroup is ResolveSigningCompany, except that without a signing entity name a
+// persisted company is the row of its Salesforce ID holding an active CCLA for the CLA group, when there is one
+func ResolveSigningCompanyForCLAGroup(ctx context.Context, companyRepo SigningCompanyCLAGroupReader, companySFID, signingEntityName, claGroupID string) (*v1Models.Company, error) {
+	comp, err := ResolveSigningCompany(ctx, companyRepo, companySFID, signingEntityName)
+	if err != nil || comp == nil || signingEntityName != "" || claGroupID == "" || comp.CompanyID == "" || comp.CompanyExternalID == "" {
+		return comp, err
+	}
+	return companyRepo.GetCompanyByExternalIDForCLAGroup(ctx, comp.CompanyExternalID, claGroupID)
+}
+
 func (s *service) getCorporateSignatureCallbackUrl(companyId, projectId string) string {
 	// s.ClaV4ApiURL = "https://cf2e-154-227-128-74.ngrok-free.app" //testing
 	return fmt.Sprintf("%s/v4/signed/corporate/%s/%s", s.ClaV4ApiURL, companyId, projectId)
@@ -590,9 +628,8 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 	status := info.EnvelopeStatus.RecipientStatuses[0].Status
 	signedDate := info.EnvelopeStatus.RecipientStatuses[0].Signed
 	documentID := info.EnvelopeStatus.DocumentStatuses[0].ID
-	fullName := fetchFullName(info)
 
-	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s, fullName: %s", envelopeID, signatureID, status, signedDate, fullName)
+	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s", envelopeID, signatureID, status, signedDate)
 
 	_, currentTime := utils.CurrentTime()
 
@@ -611,21 +648,12 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 	}
 
 	if status == DocusignCompleted {
+		signer, confirmErr := s.confirmedIndividualCompletion(ctx, f, signature, envelopeID, payload, currentTime)
+		if confirmErr != nil || signer == nil {
+			return confirmErr
+		}
+		fullName := signer.fullName()
 		log.WithFields(f).Debugf("envelope signed - status: %s", status)
-		updates := map[string]interface{}{
-			"signature_signed":          true,
-			"signature_embargo_acked":   true,
-			"date_modified":             currentTime,
-			"signed_on":                 currentTime,
-			"user_docusign_raw_xml":     string(payload),
-			"user_docusign_name":        fullName,
-			"user_docusign_date_signed": signedDate,
-		}
-		err = s.signatureService.UpdateSignature(ctx, signatureID, updates)
-		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to update signature record with envelope ID: %s", envelopeID)
-			return err
-		}
 
 		log.WithFields(f).Debugf("updated signature record: %s", signatureID)
 
@@ -661,14 +689,14 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 
 		if claUser.Username == "" {
 			if fullName != "" {
-				log.WithFields(f).Debugf("setting username for user with :%s", fullName)
+				log.WithFields(f).Debugf("setting username for user: %s", signature.SignatureReferenceID)
 				updates := map[string]interface{}{
 					"user_name": fullName,
 				}
-				log.WithFields(f).Debugf("updating user with username: %s", fullName)
+				log.WithFields(f).Debugf("updating the username of user: %s", signature.SignatureReferenceID)
 				_, err = s.userService.UpdateUser(signature.SignatureReferenceID, updates)
 				if err != nil {
-					log.WithFields(f).WithError(err).Warnf("unable to update user with username: %s", fullName)
+					log.WithFields(f).WithError(err).Warnf("unable to update the username of user: %s", signature.SignatureReferenceID)
 					return err
 				}
 			}
@@ -710,7 +738,7 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 		}
 		email := utils.GetBestEmail(claUser)
 		if email == "" {
-			log.WithFields(f).Warnf("unable to find email for user: %+v", claUser)
+			log.WithFields(f).Warnf("unable to find email for user: %s", claUser.UserID)
 			return errors.New("unable to find email for user")
 		}
 
@@ -727,14 +755,14 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 		err = utils.SendEmail(subject, body, recipients)
 
 		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.Username)
+			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.UserID)
 			return err
 		}
 
-		log.WithFields(f).Debugf("email sent to user: %s", claUser.Username)
+		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3
@@ -775,11 +803,11 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 			EventData:  &eventData,
 			CLAGroupID: signature.ProjectID,
 		}
-		log.WithFields(f).Debugf("logging event: %+v", eventArgs)
+		log.WithFields(f).Debugf("logging event: %s", eventArgs.EventType)
 		s.eventsService.LogEvent(eventArgs)
 		err = github.UpdateCacheAfterSignature(ctx, claUser, signature.ProjectID)
 		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to update cache for user: %s, project ID: %s", claUser.Username, signature.ProjectID)
+			log.WithFields(f).WithError(err).Warnf("unable to update cache for user: %s, project ID: %s", claUser.UserID, signature.ProjectID)
 		}
 
 	} else {
@@ -788,22 +816,6 @@ func (s *service) SignedIndividualCallbackGithub(ctx context.Context, payload []
 
 	return nil
 
-}
-
-func fetchFullName(info DocuSignEnvelopeInformation) string {
-	var fullName string
-	for _, tabStatus := range info.EnvelopeStatus.RecipientStatuses[0].TabStatuses {
-		if tabStatus.TabLabel == "full_name" {
-			if tabStatus.TabValue != "" {
-				fullName = tabStatus.TabValue
-			}
-		} else if tabStatus.TabLabel == "signatory_name" {
-			if tabStatus.TabValue != "" {
-				fullName = tabStatus.TabValue
-			}
-		}
-	}
-	return fullName
 }
 
 // signatureRow reads the raw signature row (API projections deliberately never carry the envelope) (lfx-self-serve-ops#347)
@@ -825,6 +837,10 @@ func (s *service) completionIgnored(ctx context.Context, f logrus.Fields, signat
 	item, err := s.signatureRow(ctx, f, signatureID)
 	if err != nil {
 		return false, err
+	}
+	if item.SignatureReferenceType == utils.SignatureReferenceTypeCompany || item.SignatureType == utils.SignatureTypeCCLA {
+		log.WithFields(f).Warnf("signature %s is a corporate signature - ignoring the callback of an individual route", signatureID)
+		return true, nil
 	}
 	if reason := ignoredCompletion(signatureID, item.SignatureEnvelopeID, envelopeID); reason != "" {
 		log.WithFields(f).Warn(reason)
@@ -872,6 +888,108 @@ func ignoredCompletion(signatureID, storedEnvelopeID, envelopeID string) string 
 		return fmt.Sprintf("envelope mismatch for signature %s - ignoring the callback", signatureID)
 	}
 	return ""
+}
+
+const (
+	confirmationAttempts   = 3
+	envelopeSignersTimeout = 8 * time.Second
+)
+
+// envelopeSigners and confirmationPause are the completion check's seams onto DocuSign (tests)
+var (
+	envelopeSigners   = (*service).getEnvelopeSigners
+	confirmationPause = time.Second
+)
+
+// confirmedSigner returns the envelope's signer when DocuSign itself reports it completed and nil when it does not:
+// the callback routes take no token, so a payload alone proves nothing (lfx-self-serve-ops#1663)
+func (s *service) confirmedSigner(ctx context.Context, f logrus.Fields, signatureID, envelopeID string) (*envelopeSigner, error) {
+	signers, err := envelopeSigners(s, ctx, envelopeID)
+	for attempt := 2; err != nil && retryableLookup(err) && attempt <= confirmationAttempts; attempt++ {
+		log.WithFields(f).WithError(err).Warnf("unable to ask DocuSign about envelope %s - trying again (%d of %d)", envelopeID, attempt, confirmationAttempts)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(confirmationPause):
+		}
+		signers, err = envelopeSigners(s, ctx, envelopeID)
+	}
+	if err != nil {
+		log.WithFields(f).WithError(err).Warnf("unable to ask DocuSign about envelope %s", envelopeID)
+		return nil, err
+	}
+	signer := completedSigner(signers, signatureID)
+	if signer == nil {
+		log.WithFields(f).Warnf("DocuSign does not report envelope %s as completed for signature %s - ignoring the callback", envelopeID, signatureID)
+	}
+	return signer, nil
+}
+
+// retryableLookup reports whether a failed signers lookup can succeed on another try: a 4xx answer other than 429 cannot
+func retryableLookup(err error) bool {
+	var status envelopeSignersStatus
+	return !errors.As(err, &status) || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+// completedSigner picks the completed signer sent for this signature; an e-mailed signatory carries no client user id
+func completedSigner(signers []envelopeSigner, signatureID string) *envelopeSigner {
+	for i := range signers {
+		if id := signers[i].ClientUserID; id != "" && id != signatureID {
+			continue
+		}
+		if strings.EqualFold(signers[i].Status, DocusignCompleted) {
+			return &signers[i]
+		}
+	}
+	return nil
+}
+
+// confirmedIndividualCompletion confirms the completion with DocuSign and records it; a nil signer means the callback is ignored
+func (s *service) confirmedIndividualCompletion(ctx context.Context, f logrus.Fields, signature *v1Models.Signature, envelopeID string, payload []byte, currentTime string) (*envelopeSigner, error) {
+	signer, err := s.confirmedSigner(ctx, f, signature.SignatureID, envelopeID)
+	if err != nil || signer == nil {
+		return nil, err
+	}
+	row, err := s.signatureRow(ctx, f, signature.SignatureID)
+	if err != nil {
+		return nil, err
+	}
+	if reason := ignoredCompletion(row.SignatureID, row.SignatureEnvelopeID, envelopeID); reason != "" {
+		log.WithFields(f).Warn(reason)
+		return nil, nil
+	}
+	if err = s.recordIndividualCompletion(ctx, row, envelopeID, payload, signer, currentTime); err != nil {
+		log.WithFields(f).WithError(err).Warnf("unable to update signature record with envelope ID: %s", envelopeID)
+		return nil, err
+	}
+	return signer, nil
+}
+
+// recordIndividualCompletion marks the row signed with the values DocuSign confirmed. A signed row is rewritten only for
+// the completion of another envelope than the one it records; the steps after it still run so that a redelivered
+// callback can finish a failed one
+func (s *service) recordIndividualCompletion(ctx context.Context, row *signatures.ItemSignature, envelopeID string, payload []byte, signer *envelopeSigner, currentTime string) error {
+	if recorded := recordedEnvelope(row.UserDocusignRawXML); row.SignatureSigned && (recorded == "" || recorded == envelopeID) {
+		return nil
+	}
+	return s.signatureService.UpdateSignature(ctx, row.SignatureID, map[string]interface{}{
+		"signature_signed":          true,
+		"signature_embargo_acked":   true,
+		"date_modified":             currentTime,
+		"signed_on":                 currentTime,
+		"user_docusign_raw_xml":     string(payload),
+		"user_docusign_name":        signer.fullName(),
+		"user_docusign_date_signed": signer.SignedDateTime,
+	})
+}
+
+// recordedEnvelope returns the envelope id of the stored completion callback, empty when there is none
+func recordedEnvelope(rawXML string) string {
+	var info DocuSignEnvelopeInformation
+	if err := xml.Unmarshal([]byte(rawXML), &info); err != nil {
+		return ""
+	}
+	return info.EnvelopeStatus.EnvelopeID
 }
 
 // refreshChangeRequest posts the PR status/comment; a repository that is not bound to the CLA group only logs
@@ -927,9 +1045,8 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 	status := info.EnvelopeStatus.RecipientStatuses[0].Status
 	signedDate := info.EnvelopeStatus.RecipientStatuses[0].Signed
 	documentID := info.EnvelopeStatus.DocumentStatuses[0].ID
-	fullName := fetchFullName(info)
 
-	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s, fullName: %s", envelopeID, signatureID, status, signedDate, fullName)
+	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s", envelopeID, signatureID, status, signedDate)
 
 	_, currentTime := utils.CurrentTime()
 
@@ -949,21 +1066,12 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 	}
 
 	if status == DocusignCompleted {
+		signer, confirmErr := s.confirmedIndividualCompletion(ctx, f, signature, envelopeID, payload, currentTime)
+		if confirmErr != nil || signer == nil {
+			return confirmErr
+		}
+		fullName := signer.fullName()
 		log.WithFields(f).Debugf("envelope signed - status: %s", status)
-		updates := map[string]interface{}{
-			"signature_signed":          true,
-			"signature_embargo_acked":   true,
-			"date_modified":             currentTime,
-			"signed_on":                 currentTime,
-			"user_docusign_raw_xml":     string(payload),
-			"user_docusign_name":        fullName,
-			"user_docusign_date_signed": signedDate,
-		}
-		err = s.signatureService.UpdateSignature(ctx, signatureID, updates)
-		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to update signature record with envelope ID: %s", envelopeID)
-			return err
-		}
 
 		log.WithFields(f).Debugf("updated signature record: %s", signatureID)
 
@@ -971,6 +1079,9 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 		if err != nil {
 			log.WithFields(f).WithError(err).Warnf("unable to lookup gitlab organization by ID: %s", organizationID)
 			return err
+		}
+		if gitlabOrg == nil {
+			return fmt.Errorf("gitlab organization not found: %s", organizationID)
 		}
 
 		repositoryIDInt, err := strconv.Atoi(repositoryID)
@@ -1039,14 +1150,14 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 
 		if claUser.Username == "" {
 			if fullName != "" {
-				log.WithFields(f).Debugf("setting username for user with :%s", fullName)
+				log.WithFields(f).Debugf("setting username for user: %s", signature.SignatureReferenceID)
 				updates := map[string]interface{}{
 					"user_name": fullName,
 				}
-				log.WithFields(f).Debugf("updating user with username: %s", fullName)
+				log.WithFields(f).Debugf("updating the username of user: %s", signature.SignatureReferenceID)
 				_, err = s.userService.UpdateUser(signature.SignatureReferenceID, updates)
 				if err != nil {
-					log.WithFields(f).WithError(err).Warnf("unable to update user with username: %s", fullName)
+					log.WithFields(f).WithError(err).Warnf("unable to update the username of user: %s", signature.SignatureReferenceID)
 					return err
 				}
 			}
@@ -1089,7 +1200,7 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 		}
 		email := utils.GetBestEmail(claUser)
 		if email == "" {
-			log.WithFields(f).Warnf("unable to find email for user: %+v", claUser)
+			log.WithFields(f).Warnf("unable to find email for user: %s", claUser.UserID)
 			return errors.New("unable to find email for user")
 		}
 
@@ -1106,14 +1217,14 @@ func (s *service) SignedIndividualCallbackGitlab(ctx context.Context, payload []
 		err = utils.SendEmail(subject, body, recipients)
 
 		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.Username)
+			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.UserID)
 			return err
 		}
 
-		log.WithFields(f).Debugf("email sent to user: %s", claUser.Username)
+		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3
@@ -1174,9 +1285,8 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 	status := info.EnvelopeStatus.RecipientStatuses[0].Status
 	signedDate := info.EnvelopeStatus.RecipientStatuses[0].Signed
 	documentID := info.EnvelopeStatus.DocumentStatuses[0].ID
-	fullName := fetchFullName(info)
 
-	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s, fullName: %s", envelopeID, signatureID, status, signedDate, fullName)
+	log.WithFields(f).Debugf("envelopeID: %s, signatureID: %s, status: %s, signedDate: %s", envelopeID, signatureID, status, signedDate)
 
 	_, currentTime := utils.CurrentTime()
 
@@ -1196,21 +1306,12 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 	}
 
 	if status == DocusignCompleted {
+		signer, confirmErr := s.confirmedIndividualCompletion(ctx, f, signature, envelopeID, payload, currentTime)
+		if confirmErr != nil || signer == nil {
+			return nil, confirmErr
+		}
+		fullName := signer.fullName()
 		log.WithFields(f).Debugf("envelope signed - status: %s", status)
-		updates := map[string]interface{}{
-			"signature_signed":          true,
-			"signature_embargo_acked":   true,
-			"date_modified":             currentTime,
-			"signed_on":                 currentTime,
-			"user_docusign_raw_xml":     string(payload),
-			"user_docusign_name":        fullName,
-			"user_docusign_date_signed": signedDate,
-		}
-		err = s.signatureService.UpdateSignature(ctx, signatureID, updates)
-		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to update signature record with envelope ID: %s", envelopeID)
-			return nil, err
-		}
 
 		log.WithFields(f).Debugf("updated signature record: %s", signatureID)
 
@@ -1222,14 +1323,14 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 
 		if claUser.Username == "" {
 			if fullName != "" {
-				log.WithFields(f).Debugf("setting username for user with :%s", fullName)
+				log.WithFields(f).Debugf("setting username for user: %s", signature.SignatureReferenceID)
 				updates := map[string]interface{}{
 					"user_name": fullName,
 				}
-				log.WithFields(f).Debugf("updating user with username: %s", fullName)
+				log.WithFields(f).Debugf("updating the username of user: %s", signature.SignatureReferenceID)
 				_, err = s.userService.UpdateUser(signature.SignatureReferenceID, updates)
 				if err != nil {
-					log.WithFields(f).WithError(err).Warnf("unable to update user with username: %s", fullName)
+					log.WithFields(f).WithError(err).Warnf("unable to update the username of user: %s", signature.SignatureReferenceID)
 					return nil, err
 				}
 			}
@@ -1265,7 +1366,7 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 
 		email := utils.GetBestEmail(claUser)
 		if email == "" {
-			log.WithFields(f).Warnf("unable to find email for user: %+v", claUser)
+			log.WithFields(f).Warnf("unable to find email for user: %s", claUser.UserID)
 			return nil, errors.New("unable to find email for user")
 		}
 
@@ -1282,14 +1383,14 @@ func (s *service) signedIndividualCallbackGerrit(ctx context.Context, payload []
 		err = utils.SendEmail(subject, body, recipients)
 
 		if err != nil {
-			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.Username)
+			log.WithFields(f).WithError(err).Warnf("unable to send email to user: %s", claUser.UserID)
 			return nil, err
 		}
 
-		log.WithFields(f).Debugf("email sent to user: %s", claUser.Username)
+		log.WithFields(f).Debugf("email sent to user: %s", claUser.UserID)
 
 		if claUser.UserID == "" {
-			return nil, fmt.Errorf("user id is empty for user: %s", claUser.Username)
+			return nil, fmt.Errorf("user id is empty for user: %s", signature.SignatureReferenceID)
 		}
 
 		// store document on S3
@@ -1444,7 +1545,7 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 			log.WithFields(f).Warnf("unable to lookup corporate signature by company ID: %s, project ID: %s - not found", companyID, projectID)
 			return errors.New("unable to lookup corporate signature by company ID and project ID - not found")
 		}
-		log.WithFields(f).Debugf("signature: %+v", signature)
+		log.WithFields(f).Debugf("signature: %s", signature.SignatureID)
 		signatureID = signature.SignatureID
 	} else {
 		signatureID = clientUserID
@@ -1460,6 +1561,13 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 	}
 
 	log.WithFields(f).Debugf("signatureID: %s", signatureID)
+	if ignored, guardErr := s.corporateCompletionIgnored(ctx, f, signature.SignatureID, projectID, companyID, envelopeID); guardErr != nil || ignored {
+		return guardErr
+	}
+	signer, confirmErr := s.confirmedSigner(ctx, f, signature.SignatureID, envelopeID)
+	if confirmErr != nil || signer == nil {
+		return confirmErr
+	}
 	if ignored, guardErr := s.corporateCompletionIgnored(ctx, f, signature.SignatureID, projectID, companyID, envelopeID); guardErr != nil || ignored {
 		return guardErr
 	}
@@ -1489,7 +1597,7 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 				return errors.New("unable to lookup user by ID - not found")
 			}
 
-			log.WithFields(f).Debugf("found cla manager: %+v", user)
+			log.WithFields(f).Debugf("found cla manager: %s", user.UserID)
 		}
 	}
 
@@ -1531,7 +1639,7 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 			"signed_on":               currentTime,
 		}
 
-		userSignedDate := info.EnvelopeStatus.RecipientStatuses[0].Signed
+		userSignedDate := signer.SignedDateTime
 		if userSignedDate != "" {
 			updates["user_docusign_date_signed"] = userSignedDate
 		}
@@ -1583,7 +1691,7 @@ func (s *service) SignedCorporateCallback(ctx context.Context, payload []byte, c
 	})
 	err = github.UpdateCacheAfterSignature(ctx, user, signature.ProjectID)
 	if err != nil {
-		log.WithFields(f).WithError(err).Warnf("unable to update cache for company: %v, user: %s, project ID: %s", companyID, user.Username, signature.ProjectID)
+		log.WithFields(f).WithError(err).Warnf("unable to update cache for company: %v, user: %s, project ID: %s", companyID, user.UserID, signature.ProjectID)
 	}
 
 	// Check if project is a gerrit instance
@@ -1698,7 +1806,7 @@ func (s *service) RequestIndividualSignature(ctx context.Context, input *models.
 	// creating individual default values
 	log.WithFields(f).Debugf("creating individual default values...")
 	defaultValues := s.createDefaultIndividualValues(user, preferredEmail, false)
-	log.WithFields(f).Debugf("default values: %+v", defaultValues)
+	log.WithFields(f).Debugf("default values: %d", len(defaultValues))
 
 	// 4. Generate signature callback url
 	log.WithFields(f).Debugf("generating signature callback url...")
@@ -1844,7 +1952,7 @@ func (s *service) RequestIndividualSignature(ctx context.Context, input *models.
 		return nil, err
 	}
 
-	log.WithFields(f).Debugf("Updated signature: %+v", itemSignature)
+	log.WithFields(f).Debugf("Updated signature: %s", itemSignature.SignatureID)
 
 	return &models.IndividualSignatureOutput{
 		UserID:      itemSignature.SignatureReferenceID,
@@ -2195,18 +2303,15 @@ func (s *service) populateSignURL(ctx context.Context,
 	defaultValues map[string]interface{}, preferredEmail string) error {
 
 	f := logrus.Fields{
-		"functionName":              "sign.populateSignURL",
-		"authorityOrSignatoryName":  authorityOrSignatoryName,
-		"authorityOrSignatoryEmail": authorityOrSignatoryEmail,
-		"preferredEmail":            preferredEmail,
-		"callbackURL":               callbackURL,
+		"functionName": "sign.populateSignURL",
+		"callbackURL":  callbackURL,
 	}
 	log.WithFields(f).Debugf("populating sign url...")
 	signatureReferenceType := latestSignature.SignatureReferenceType
 
 	log.WithFields(f).Debugf("signatureReferenceType: %s", signatureReferenceType)
 	log.WithFields(f).Debugf("processing signing request...")
-	log.WithFields(f).Debugf("latestSignature: %+v", latestSignature)
+	log.WithFields(f).Debugf("latestSignature: %s", latestSignature.SignatureID)
 
 	var userSignatureName string
 	var userSignatureEmail string
@@ -2228,8 +2333,6 @@ func (s *service) populateSignURL(ctx context.Context,
 	userSignatureName = userDetails.userSignatureName
 	userSignatureEmail = userDetails.userSignatureEmail
 	companyModel = userDetails.company
-
-	log.WithFields(f).Debugf("userSignatureName: %s, userSignatureEmail: %s", userSignatureName, userSignatureEmail)
 
 	// Get the document template to sign
 	log.WithFields(f).Debugf("getting document template to sign...")
@@ -2283,7 +2386,7 @@ func (s *service) populateSignURL(ctx context.Context,
 	// # Create the envelope request object
 
 	if sendAsEmail {
-		log.WithFields(f).Warnf("assigning signatory name/email: %s/%s", authorityOrSignatoryName, authorityOrSignatoryEmail)
+		log.WithFields(f).Warn("assigning signatory name/email")
 		signatoryEmail := authorityOrSignatoryEmail
 		signatoryName := authorityOrSignatoryName
 
@@ -2328,9 +2431,8 @@ func (s *service) populateSignURL(ctx context.Context,
 			ClaManagerEmail: claManagerEmail,
 		}
 
-		log.WithFields(f).Debugf("claSignatoryParams: %+v", claSignatoryParams)
 		emailSubject, emailBody = claSignatoryEmailContent(*claSignatoryParams)
-		log.WithFields(f).Debugf("subject: %s, body: %s", emailSubject, emailBody)
+		log.WithFields(f).Debugf("subject: %s, body: %d bytes", emailSubject, len(emailBody))
 
 		signer = DocuSignRecipient{
 			Email:       signatoryEmail,
@@ -2350,8 +2452,6 @@ func (s *service) populateSignURL(ctx context.Context,
 		// In this case, the user opened the docusign document to manually sign it.
 		// Thus the email does not need to be sent.
 
-		log.WithFields(f).Debugf("signatoryName: %s, signatoryEmail: %s", signatoryName, signatoryEmail)
-
 		// # Max length for emailSubject is 100 characters - guard/truncate if necessary
 		emailSubject = fmt.Sprintf("EasyCLA: CLA Signature Request for %s", project.ProjectName)
 		if len(emailSubject) > 100 {
@@ -2369,8 +2469,6 @@ func (s *service) populateSignURL(ctx context.Context,
 				userIdentifier = signatoryName
 			}
 		}
-
-		log.WithFields(f).Debugf("userIdentifier: %s", userIdentifier)
 
 		emailBody = fmt.Sprintf("CLA Sign Request for %s", userIdentifier)
 
@@ -2520,7 +2618,7 @@ func (s *service) populateSignURL(ctx context.Context,
 			return signErr
 		}
 
-		log.WithFields(f).Debugf("setting signature sign_url as: %s", signURL)
+		log.WithFields(f).Debug("setting signature sign_url")
 		latestSignature.SignatureSignURL = signURL
 	}
 
@@ -2528,7 +2626,7 @@ func (s *service) populateSignURL(ctx context.Context,
 	log.WithFields(f).Debugf("saving signature to database...")
 	latestSignature.SignatureEnvelopeID = envelopeResponse.EnvelopeId
 
-	log.WithFields(f).Debugf("signature: %+v", latestSignature)
+	log.WithFields(f).Debugf("signature: %s, envelope: %s", latestSignature.SignatureID, latestSignature.SignatureEnvelopeID)
 
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("unable to save signature to database for user: %s", latestSignature.SignatureID)
@@ -2581,7 +2679,7 @@ func (s *service) populateUserDetails(ctx context.Context, signatureReferenceTyp
 				log.WithFields(f).WithError(userErr).Warnf("unable to lookup user by ID: %s", latestSignature.SignatureReferenceID)
 				return nil, userErr
 			}
-			log.WithFields(f).Debugf("loaded user : %+v", userModel)
+			log.WithFields(f).Debugf("loaded user : %s", latestSignature.SignatureReferenceID)
 
 			if userModel == nil {
 				log.WithFields(f).WithError(userErr).Warnf("unable to lookup user by ID: %s", latestSignature.SignatureReferenceID)
@@ -2660,7 +2758,7 @@ func getTabsFromDocument(document *v1Models.ClaGroupDocument, documentID string,
 		if defaultValues != nil {
 			if value, ok := defaultValues[tab.DocumentTabID].(string); ok {
 				args.Value = value
-				log.WithFields(f).Debugf("setting default value for tab: %s, value: %s", tab.DocumentTabID, value)
+				log.WithFields(f).Debugf("setting default value for tab: %s", tab.DocumentTabID)
 			} else {
 				log.WithFields(f).Debugf("no default value found for tab: %s", tab.DocumentTabID)
 			}
@@ -2726,7 +2824,7 @@ func (s *service) createDefaultIndividualValues(user *v1Models.User, preferredEm
 	f := logrus.Fields{
 		"functionName": "sign.createDefaultIndiviualValues",
 	}
-	log.WithFields(f).Debugf("creating individual default values...for user : %+v", user)
+	log.WithFields(f).Debug("creating individual default values...")
 
 	defaultValues := make(map[string]interface{})
 
@@ -2873,7 +2971,7 @@ func (s *service) RequestIndividualSignatureGerrit(ctx context.Context, input *m
 
 	defaultValues := s.createDefaultIndividualValues(user, preferredEmail, true)
 
-	log.WithFields(f).Debugf("defaultValues: %+v", defaultValues)
+	log.WithFields(f).Debugf("defaultValues: %d", len(defaultValues))
 
 	sigParams := sigs.GetUserSignaturesParams{
 		UserID:   *input.UserID,
@@ -3003,8 +3101,6 @@ func (s *service) requestCorporateSignature(ctx context.Context, apiURL string, 
 		"CompanyID":         input.CompanyID,
 		"ProjectID":         input.ProjectID,
 		"SigningEntityName": input.SigningEntityName,
-		"AuthorityName":     input.AuthorityName,
-		"AuthorityEmail":    input.AuthorityEmail,
 		"ReturnURL":         input.ReturnURL,
 		"SendAsEmail":       input.SendAsEmail,
 	}
@@ -3120,7 +3216,6 @@ func (s *service) requestCorporateSignature(ctx context.Context, apiURL string, 
 		companySignature = companySignatures[0]
 		log.WithFields(f).Debugf("found %d corporate signatures - using first one with signatureID: %s", len(companySignatures), companySignature.SignatureID)
 		_, currentTime := utils.CurrentTime()
-		log.WithFields(f).Debugf("companySignature: %+v", companySignature)
 		majorVersion := 2
 		minorVersion := 0
 		var majorVersionErr error
@@ -3209,7 +3304,7 @@ func (s *service) requestCorporateSignature(ctx context.Context, apiURL string, 
 
 	// 7. Populate sign url
 	log.WithFields(f).Debugf("populating sign url...")
-	log.WithFields(f).Debugf("itemSignature: %+v", itemSignature)
+	log.WithFields(f).Debugf("itemSignature: %s", itemSignature.SignatureID)
 	err = s.populateSignURL(ctx, itemSignature, callbackURL, input.AuthorityName, input.AuthorityEmail, input.SendAsEmail, claUser.Username, currentUserEmail, defaultValues, currentUserEmail)
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("unable to populate sign url for company: %s", input.CompanyID)
@@ -3237,24 +3332,24 @@ func rollbackSignatoryGrants(ctx context.Context, f logrus.Fields, authorityEmai
 	defer cancel()
 	if authorityEmail != "" && authoritySignatoryGranted {
 		if removeErr := removeSignatoryRoleFn(ctx, authorityEmail, companySFID, projectSFID); removeErr != nil {
-			log.WithFields(f).WithError(removeErr).Warnf("failed to remove signatory role. companySFID :%s, email :%s error: %+v", companySFID, authorityEmail, removeErr)
+			log.WithFields(f).WithError(removeErr).Warnf("failed to remove signatory role. companySFID :%s error: %+v", companySFID, removeErr)
 		}
 	}
 	if directSignatoryGranted && currentUserEmail != "" && (!authoritySignatoryGranted || !strings.EqualFold(currentUserEmail, authorityEmail)) {
 		if removeErr := removeSignatoryRoleFn(ctx, currentUserEmail, companySFID, projectSFID); removeErr != nil {
-			log.WithFields(f).WithError(removeErr).Warnf("failed to remove the signatory role granted for this request. companySFID :%s, email :%s error: %+v", companySFID, currentUserEmail, removeErr)
+			log.WithFields(f).WithError(removeErr).Warnf("failed to remove the signatory role granted for this request. companySFID :%s error: %+v", companySFID, removeErr)
 		}
 	}
 }
 
 func removeSignatoryRole(ctx context.Context, userEmail string, companySFID string, projectSFID string) error {
-	f := logrus.Fields{"functionName": "removeSignatoryRole", "user_email": userEmail, "company_sfid": companySFID, "project_sfid": projectSFID}
+	f := logrus.Fields{"functionName": "removeSignatoryRole", "company_sfid": companySFID, "project_sfid": projectSFID}
 	log.WithFields(f).Debug("removing role for user")
 
 	usc := userService.GetClient()
 	// search user
 	log.WithFields(f).Debug("searching user by email")
-	user, err := usc.SearchUsersByEmail(userEmail)
+	user, err := usc.SearchUsersByEmailContext(ctx, userEmail)
 	if err != nil {
 		log.WithFields(f).Debug("Failed to get user")
 		return err
@@ -3295,7 +3390,6 @@ func prepareUserForSigning(ctx context.Context, userEmail string, companySFID, p
 	f := logrus.Fields{
 		"functionName":     "sign.prepareUserForSigning",
 		utils.XREQUESTID:   ctx.Value(utils.XREQUESTID),
-		"user_email":       userEmail,
 		"company_sfid":     companySFID,
 		"project_sfid":     projectSFID,
 		"signedEntityName": signedEntityName,
@@ -3306,9 +3400,9 @@ func prepareUserForSigning(ctx context.Context, userEmail string, companySFID, p
 	usc := userService.GetClient()
 	// search user
 	log.WithFields(f).Debug("searching user by email")
-	user, err := usc.SearchUsersByEmail(userEmail)
+	user, err := usc.SearchUsersByEmailContext(ctx, userEmail)
 	if err != nil {
-		log.WithFields(f).WithError(err).Debugf("User with email: %s does not have an LF login", userEmail)
+		log.WithFields(f).WithError(err).Debug("the user does not have an LF login")
 		return false, nil
 	}
 
@@ -3575,7 +3669,12 @@ func (s *service) checkCompanyCompliance(ctx context.Context, company *v1Models.
 	if orgClient == nil {
 		return s.complianceUnavailable(f, company, fmt.Errorf("checkCompanyCompliance: organization service client is not configured"))
 	}
-	org, err := orgClient.GetOrganization(ctx, company.CompanyExternalID)
+	catalogueReads := organizationService.CatalogueReadsEnabled()
+	org, err := orgClient.ReadOrganization(ctx, company.CompanyExternalID)
+	var orgNotFound *organizations.GetOrgNotFound
+	if !catalogueReads && acsService.DirectCLARolesEnabled() && errors.As(err, &orgNotFound) {
+		org, err = s.memberOrganizationForScreening(ctx, company.CompanyExternalID)
+	}
 	if err != nil {
 		log.WithFields(f).WithError(err).Warnf("failed to get organization %s for domain resolution", company.CompanyExternalID)
 		return s.complianceUnavailable(f, company, fmt.Errorf("checkCompanyCompliance: failed to get organization %s: %w", company.CompanyExternalID, err))

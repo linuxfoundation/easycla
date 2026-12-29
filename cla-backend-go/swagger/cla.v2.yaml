@@ -2750,6 +2750,8 @@ paths:
           $ref: '#/responses/not-found'
         '409':
           $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
       tags:
         - cla-manager
 
@@ -3149,7 +3151,12 @@ paths:
               projectName:
                 $ref: './common/properties/cla-group-name.yaml'
               companyName:
-                $ref: './common/properties/company-name.yaml'
+                type: string
+                description: Name of the company
+                example: "Linux Foundation"
+                pattern: '^[^<>]*$'
+                minLength: 2
+                maxLength: 100
       responses:
         '200':
           description: 'Success'
@@ -3266,6 +3273,8 @@ paths:
           $ref: '#/responses/forbidden-or-company-sanctioned'
         '409':
           $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
       tags:
         - cla-manager
 
@@ -3423,14 +3432,78 @@ paths:
       tags:
         - cla-manager
 
+  /company/{companyID}/project/{projectSFID}/cla-manager/initial:
+    post:
+      summary: Adds the first CLA Manager to a signed CCLA that has none
+      description: >-
+        Adds the person in the request body as CLA Manager when the company has a signed, approved
+        corporate CLA for the project's CLA group and its stored signature access control list is empty.
+        Admits only the LFX Self Serve user token whose client is on the first-manager allow-list and
+        whose audience is the platform API; Self Serve checks that its user may edit the company before
+        calling, and the event log records that user. The person is added through the same path as
+        createCLAManager. Refused with 409 when the CCLA already has CLA Managers.
+      operationId: createInitialCLAManager
+      parameters:
+        - $ref: "#/parameters/x-request-id"
+        - $ref: "#/parameters/x-acl"
+        - $ref: "#/parameters/x-username"
+        - $ref: "#/parameters/x-email"
+        - $ref: "#/parameters/path-projectSFID"
+        - $ref: "#/parameters/path-companyID"
+        - name: body
+          in: body
+          required: true
+          schema:
+            type: object
+            x-nullable: false
+            required:
+              - firstName
+              - lastName
+              - userEmail
+            properties:
+              firstName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              lastName:
+                type: string
+                minLength: 2
+                maxLength: 30
+              userEmail:
+                $ref: './common/properties/email.yaml'
+                description: E-mail of the person to add as the first CLA Manager
+      responses:
+        '200':
+          description: 'Success'
+          headers:
+            x-request-id:
+              type: string
+              description: The unique request ID value - assigned/set by the API Gateway based on the session
+          schema:
+            $ref: '#/definitions/company-cla-manager'
+        '400':
+          $ref: '#/responses/invalid-request'
+        '401':
+          $ref: '#/responses/unauthorized'
+        '403':
+          $ref: '#/responses/forbidden-or-company-sanctioned'
+        '409':
+          $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
+      tags:
+        - cla-manager
+
   /company/{companySFID}/contributorAssociation:
     post:
       summary: Associates a contributor with a company
-      description: Associates a contributor with a company
-      security: [ ]
+      description: Associates the signed-in contributor with a company
       operationId: contributorAssociation
       parameters:
         - $ref: "#/parameters/x-request-id"
+        - $ref: "#/parameters/x-acl"
+        - $ref: "#/parameters/x-username"
+        - $ref: "#/parameters/x-email"
         - $ref: "#/parameters/path-companySFID"
         - name: body
           in: body
@@ -3454,6 +3527,10 @@ paths:
             $ref: '#/definitions/contributor'
         '400':
           $ref: '#/responses/invalid-request'
+        '401':
+          $ref: '#/responses/unauthorized'
+        '403':
+          $ref: '#/responses/forbidden'
         '409':
           $ref: '#/responses/conflict'
       tags:
@@ -3533,6 +3610,8 @@ paths:
           $ref: '#/responses/not-found'
         '409':
           $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
       tags:
         - cla-manager
 
@@ -3577,6 +3656,8 @@ paths:
           $ref: '#/responses/forbidden-or-company-sanctioned'
         '409':
           $ref: '#/responses/conflict'
+        '500':
+          $ref: '#/responses/internal-server-error'
       tags:
         - cla-manager
 
@@ -4350,7 +4431,7 @@ paths:
           type: string
           description: the company website
           x-omitempty: false
-          pattern: "^((http|https):\\/\\/)?(www.)?[a-zA-Z0-9]+(\\.[a-zA-Z]{2,}){1,3}(#?\\/?[a-zA-Z0-9#]+)*\\/?(\\?[a-zA-Z0-9-_]+=[a-zA-Z0-9-%]+&?)?$"
+          pattern: "^((http|https):\\/\\/)?(www.)?[a-zA-Z0-9](-*[a-zA-Z0-9])*(\\.[a-zA-Z](-*[a-zA-Z])+){1,3}(#?\\/?[a-zA-Z0-9#]+)*\\/?(\\?[a-zA-Z0-9-_]+=[a-zA-Z0-9-%]+&?)?$"
       responses:
         '200':
           description: 'Success'
@@ -4619,7 +4700,7 @@ paths:
         '403':
           $ref: '#/responses/forbidden'
         '409':
-          $ref: '#/responses/conflict'
+          $ref: '#/responses/company-conflict'
         '422':
           $ref: '#/responses/unprocessable-entity'
         '500':
@@ -5204,6 +5285,14 @@ responses:
         description: The unique request ID value - assigned/set by the API Gateway based on the session
     schema:
       $ref: '#/definitions/error-response'
+  company-conflict:
+    description: Duplicate Resource
+    headers:
+      x-request-id:
+        type: string
+        description: The unique request ID value - assigned/set by the API Gateway based on the session
+    schema:
+      $ref: '#/definitions/company-conflict'
   accepted-request:
     description: Accepted request
     headers:
@@ -6593,6 +6682,9 @@ definitions:
         $ref: './common/properties/company-name.yaml'
       signingEntityName:
         $ref: './common/properties/company-signing-entity-name.yaml'
+      companySFID:
+        description: Salesforce ID of the company whose CLA Managers are notified, used for the Organization lens link in the email; omit it and the email links to the Corporate Console
+        $ref: './common/properties/external-id.yaml'
       claGroupID:
         title: CLA Group ID
         description: The CLA Group ID
@@ -7156,6 +7248,34 @@ definitions:
         example: 'b1e86e26-d8c8-4fd8-9f8d-5c723d5dac9f'
         type: string
 
+  company-conflict:
+    type: object
+    x-nullable: false
+    title: Company Conflict
+    description: Standard error format, with the existing company when one blocks the creation
+    properties:
+      Code:
+        description: The error code
+        type: string
+      Message:
+        description: The error message
+        type: string
+      x-request-id:
+        description: The unique request ID value - assigned/set by the API Gateway or the API based on the login session
+        type: string
+      companyID:
+        description: The internal ID of the existing company
+        type: string
+      companyExternalID:
+        description: The external (Salesforce) ID of the existing company
+        type: string
+      companyName:
+        description: The name of the existing company
+        type: string
+      signingEntityName:
+        description: The signing entity name of the existing company
+        type: string
+
   success-response:
     type: object
     x-nullable: false
@@ -7209,4 +7329,3 @@ definitions:
         x-omitempty: false
 
       
-

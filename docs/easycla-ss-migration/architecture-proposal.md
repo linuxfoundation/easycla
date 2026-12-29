@@ -66,10 +66,10 @@ Current-state facts the proposal relies on (verified in code; details in the [fe
 | [M1](../../specs/001-easycla-ss-integration-fable/01-milestone-read-only-me-lens-fable.md) | Read-only "My CLAs" (Me lens) | **Implemented** (dark-launched) | — | S |
 | [M2](../../specs/001-easycla-ss-integration-fable/02-milestone-sign-cla-fable.md) | Sign-CLA entry + My CLAs actions in SS, hands off to Contributor Console (ICLA and ECLA via the Console decision screen) | **Implemented** (dark-launched) | — | M |
 | [M3](../../specs/001-easycla-ss-integration-fable/03-milestone-ccla-org-lens-fable.md) | CCLA management (Organization lens) | **In progress** (started 2026-09) | Corporate Console + its BFF | XL |
-| [M4](../../specs/001-easycla-ss-integration-fable/04-milestone-project-lens-pcc-fable.md) | EasyCLA admin (Project lens) — *decision-gated* | **Not planned** | PCC EasyCLA module | L |
+| [M4](../../specs/001-easycla-ss-integration-fable/04-milestone-project-lens-pcc-fable.md) | EasyCLA admin (Project lens) | **Planned** (2026-12-04) | PCC EasyCLA module | L |
 | [M5](../../specs/001-easycla-ss-integration-fable/05-milestone-k8s-v2-api-fable.md) | API → Kubernetes V2 service (± Postgres) — *separately gated* | **Not planned** | Lambda/API GW stack | XL–XXL |
 
-> The program aims to complete **M1–M3**. **M4 and M5 are not planned yet** and may never be implemented.
+> The program aims to complete **M1–M4**. **M5 is not planned yet** and may never be implemented.
 
 ## 3. Already settled at the leadership review (2026-07-15) — context, not up for review
 
@@ -77,7 +77,7 @@ Current-state facts the proposal relies on (verified in code; details in the [fe
 |---|---|
 | L1 | **UI-first sequencing approved**: M1–M4 build on the existing EasyCLA APIs; M5 gated separately |
 | L2 | Target timeline: **Q3 / early Q4 2026** |
-| L3 | **M4 (formerly M5) is decision-gated**: PCC EasyCLA admin moves to SS *or stays in PCC* — open product decision (Kieran/Manish/Heather) |
+| L3 | **M4 (formerly M5) is decision-gated**: PCC EasyCLA admin moves to SS *or stays in PCC* — open product decision (Kieran/Manish/Heather). **Resolved 2026-12-04**: it moves to SS |
 | L4 | ~~EasyCLA **landing page retired**~~ — **superseded 2026-09-01**: retirement is no longer scheduled. It was part of the old-M3 decommission package, which was dropped when that milestone merged into the implemented M2; the landing page and the Contributor Console both stay, pending a future product decision |
 | L5 | LFID account is a prerequisite for signing (already the status quo in the consoles) |
 | L6 | Post-signing redirect to the SS profile (collect GitHub linking *after* signing, no friction before) |

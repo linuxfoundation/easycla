@@ -198,7 +198,7 @@ func TestClaManagerRequestHandlers(t *testing.T) {
 				if tc.cgNil {
 					pcgRepo.cginfo = nil
 				}
-				Configure(api, service, companyService, "", "", pcgRepo, nil)
+				Configure(api, service, companyService, "", "", pcgRepo, nil, disabledCallerVerifier{})
 
 				status, body := callRequestOp(t, api, op, tc.authUser)
 
@@ -248,7 +248,7 @@ func TestCreateCLAManagerDesigneeHandlerResolvesTheCompany(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			api := operations.NewEasyclaAPI(nil)
 			service := &fakeRequestsService{}
-			Configure(api, service, &fakeV1CompanyService{company: tc.company, err: tc.companyErr}, "", "", &fakeProjectClaGroupRepo{}, nil)
+			Configure(api, service, &fakeV1CompanyService{company: tc.company, err: tc.companyErr}, "", "", &fakeProjectClaGroupRepo{}, nil, disabledCallerVerifier{})
 			require.NotNil(t, api.ClaManagerCreateCLAManagerDesigneeHandler)
 			username, email, reqID := testerUsername, testerEmail, "req-id-2"
 			recorder := httptest.NewRecorder()
@@ -300,7 +300,7 @@ func TestClaManagerCreateDeleteHandlersRejectUnauthorizedUsers(t *testing.T) {
 				service := &fakeWriteOpsService{}
 				companyService := &fakeV1CompanyService{company: &v1Models.Company{CompanyID: "company-1", CompanyName: "Acme", CompanyExternalID: "comp-sfid"}}
 				pcgRepo := &fakePCGRepoWithProjects{fakeProjectClaGroupRepo{cginfo: &projects_cla_groups.ProjectClaGroup{ClaGroupID: "cla-group-1"}}}
-				Configure(api, service, companyService, "", "", pcgRepo, &fakeEasyCLAUserRepo{})
+				Configure(api, service, companyService, "", "", pcgRepo, &fakeEasyCLAUserRepo{}, disabledCallerVerifier{})
 
 				status, body, _ := callWriteOp(t, api, o.op, u.authUser)
 
