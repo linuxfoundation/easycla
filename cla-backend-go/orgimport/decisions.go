@@ -240,7 +240,8 @@ func (t *Target) forms(mapping *Mapping) []string {
 // applyDecisions is the approval-aware collision pass: a rewrite group may share its destination with
 // other groups, other mapping rows or rows already carrying the id only under a recorded collapse decision.
 // Destinations are compared per Account (15- and 18-char forms of one id are the same target).
-func applyDecisions(groups []*Group, inv *Inventory, mapping *Mapping, decisions *Decisions) []*Target {
+// A replay that only resolved a target or waited for it still needs approval for a new collision.
+func applyDecisions(groups []*Group, inv *Inventory, mapping *Mapping, decisions *Decisions, state *State) []*Target {
 	byTarget := map[string]*Target{}
 	for _, g := range groups {
 		if g.Route != RouteRewrite || g.NewID == "" || g.Err != nil {
@@ -277,7 +278,7 @@ func applyDecisions(groups []*Group, inv *Inventory, mapping *Mapping, decisions
 		if forms := t.forms(mapping); len(forms) > 1 {
 			// the tool never writes a second form of one Account id: the mapping (or the existing rows) must agree first
 			for _, g := range t.Groups {
-				if !g.Replayed {
+				if !state.cutoverStarted(g) {
 					g.Route, g.ManualReason = RouteManual, ReasonTargetFormsDiffer
 				}
 			}
@@ -285,7 +286,7 @@ func applyDecisions(groups []*Group, inv *Inventory, mapping *Mapping, decisions
 			continue
 		}
 		for _, g := range t.Groups {
-			if g.Replayed {
+			if state.cutoverStarted(g) {
 				continue
 			}
 			if dec := decisions.Distinct(g.Key, ids); dec != nil {
