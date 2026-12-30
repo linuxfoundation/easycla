@@ -81,9 +81,14 @@ e2e_result() {
   python3 - "$E2E_RESULTS" "$E2E_MODULE" "$E2E_ENV" "$id" "$status" "$note" "$extra" <<'PY'
 import json, sys, time
 path, module, env, cid, status, note, extra = sys.argv[1:8]
-try: more = json.loads(extra) if extra else {}
-except Exception: more = {"extraRaw": extra[:300]}
-row = {"id": cid, "status": status, "module": module, "env": env, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note[:400], **more}
+try:
+    more = json.loads(extra) if extra else {}
+except ValueError:
+    more = None
+if not isinstance(more, dict):
+    more = {"extraRaw": extra[:300]}
+# Response metadata must never overwrite the check identifier or verdict.
+row = {**more, "id": cid, "status": status, "module": module, "env": env, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note[:400]}
 with open(path, "a") as fh: fh.write(json.dumps(row) + "\n")
 PY
   e2e_log "$status $id - $note"

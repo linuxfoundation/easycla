@@ -118,7 +118,7 @@ func main() {
 			log.WithFields(f).WithError(err).Errorf("error fetching signature : %s", *signatureID)
 			return
 		}
-		log.WithFields(f).Debugf("Processing signature : %+v", signature)
+		log.WithFields(f).Debugf("Processing signature ID: %s", *signatureID)
 		err = updateApprovalsTable(signature)
 		if err != nil {
 			log.WithFields(f).WithError(err).Errorf("error updating approvals table for signature : %s", *signatureID)
@@ -173,15 +173,14 @@ func main() {
 
 func getSearchTermEvents(events []*v1Models.Event, searchTerm, companyID, claGroupID string) []*v1Models.Event {
 	f := logrus.Fields{
-		"functionName": "getSearchTermEvents",
-		"searchTerm":   searchTerm,
-		"companyID":    companyID,
+		"functionName":  "getSearchTermEvents",
+		"hasSearchTerm": searchTerm != "",
+		"companyID":     companyID,
 	}
 	log.WithFields(f).Debug("searching for events ...")
 	var result []*v1Models.Event
 	for _, event := range events {
 		if strings.Contains(strings.ToLower(event.EventData), strings.ToLower(searchTerm)) && event.EventCompanyID == companyID && event.EventCLAGroupID == claGroupID {
-			log.WithFields(f).Debugf("found event with search term : %s", searchTerm)
 			result = append(result, event)
 		}
 	}

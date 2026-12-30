@@ -974,24 +974,25 @@ func setRequestIDHandler(next http.Handler) http.Handler {
 func responseLoggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestStart(r.Header.Get(utils.XREQUESTID), r.Method)
-		log.Debugf("BEGIN - %s %s", r.Method, r.URL.String())
+		target := log.RequestTarget(r.URL)
+		log.Debugf("BEGIN - %s %s", r.Method, target)
 		next.ServeHTTP(NewLoggingResponseWriter(w), r)
 		if r.Response != nil {
 			reqMetrics := getRequestMetrics(r.Header.Get(utils.XREQUESTID))
 			if reqMetrics != nil {
 				log.Debugf("END - %s %s - response code: %d response status: %s, elapsed: %v",
-					r.Method, r.URL.String(), r.Response.StatusCode, r.Response.Status, reqMetrics.elapsed)
+					r.Method, target, r.Response.StatusCode, r.Response.Status, reqMetrics.elapsed)
 			} else {
 				log.Debugf("END - %s %s - response code: %d response status: %s",
-					r.Method, r.URL.String(), r.Response.StatusCode, r.Response.Status)
+					r.Method, target, r.Response.StatusCode, r.Response.Status)
 			}
 			clearRequestMetrics(r.Header.Get(utils.XREQUESTID))
 		} else {
 			reqMetrics := getRequestMetrics(r.Header.Get(utils.XREQUESTID))
 			if reqMetrics != nil {
-				log.Debugf("END - %s %s, elapsed: %v", r.Method, r.URL.String(), reqMetrics.elapsed)
+				log.Debugf("END - %s %s, elapsed: %v", r.Method, target, reqMetrics.elapsed)
 			} else {
-				log.Debugf("END - %s %s", r.Method, r.URL.String())
+				log.Debugf("END - %s %s", r.Method, target)
 			}
 			clearRequestMetrics(r.Header.Get(utils.XREQUESTID))
 		}

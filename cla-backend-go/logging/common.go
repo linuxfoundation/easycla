@@ -3,7 +3,28 @@
 
 package logging
 
-import log "github.com/sirupsen/logrus"
+import (
+	"net/url"
+	"strings"
+
+	log "github.com/sirupsen/logrus"
+)
+
+// RequestTarget keeps search values out of request logs and trace attributes.
+func RequestTarget(u *url.URL) string {
+	if u.RawQuery != "" {
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return u.EscapedPath()
+		}
+		for key := range query {
+			if strings.EqualFold(key, "searchTerm") {
+				return u.EscapedPath()
+			}
+		}
+	}
+	return u.RequestURI()
+}
 
 // UTCFormatter structure for logging
 type UTCFormatter struct {

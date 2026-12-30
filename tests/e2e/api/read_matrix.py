@@ -23,7 +23,29 @@ CO2, SFID2, CCLA2 = c("COMPANY2_ID"), c("COMPANY2_SFID"), c("COMPANY2_CCLA")
 SANCT_ID, SANCT_SFID = c("SANCTIONED_ID"), c("SANCTIONED_SFID")
 OTHER_ORG, OTHER_CO, OTHER_PROJ = c("OTHER_ORG_SFID"), c("OTHER_COMPANY_ID"), c("OTHER_PROJECT_SFID")
 LENS_PROJ, LENS_GRP = c("LENS_PROJECT_SFID"), c("LENS_CLA_GROUP")
+LENS_VIEWER = bool(LENS_PROJ and LENS_PROJ != PROJ)
 CONTRIB = f"/v4/company/external/{SFID}/cla-group/{GRP}/corporate-contributors?companyID={CO}&pageSize=50"
+
+
+def check_lens_page(cid, path, field):
+    """Check the three Project Lens page formats without putting rows in the test summary."""
+    events = field == "Events"
+    key = "NextKey" if events else "lastKeyScanned"
+    if LENS_VIEWER:
+        for suffix, query in (("", ""), ("-SEARCH", "&searchTerm=LensNoMatch6898%40example.invalid")):
+            name = f"R-ID1-LENS-{cid}{suffix}"
+            ok, page = e2e.expect(name, ID1, 200, "GET", path + query)
+            if not ok:
+                continue
+            rows = page.get(field) if isinstance(page, dict) else None
+            if not events and isinstance(page, dict) and field in page and rows is None:
+                rows = []  # Empty signature pages can have a null list.
+            valid = (isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+                     and isinstance(page.get(key, ""), str) and (not query or not rows))
+            e2e.check(name + "-SHAPE", valid, f"expected {'empty ' if query else ''}{field} list and optional {key}")
+    e2e.expect(f"R-ID2-LENS-{cid}-403", ID2, 403, "GET", path)
+    e2e.expect(f"R-ANON-LENS-{cid}", "anon", 401, "GET", path)
+
 
 # ---- identity reads + scopes -------------------------------------------------
 # authoritative source = ACS rolescopes (repo helper); the user-service feed only as fallback (it lags ACS by up to ~30 min)
@@ -108,7 +130,7 @@ if c("FOUNDATION_SFID"):
 # the EasyCLA call behind the Project Lens CLA group list: a CLA manager has no v1 project role on the read fixture,
 # the lens fixture is a separate project where ID1 holds one (never PROJECT_SFID: it would open the 403 checks below)
 e2e.expect("R-ID1-PROJECT-CLA-GROUPS-403", ID1, 403, "GET", f"/v4/foundation/{PROJ}/cla-groups")
-if LENS_PROJ and LENS_PROJ != PROJ:
+if LENS_VIEWER:
     _, lens_groups = e2e.expect("R-ID1-LENS-CLA-GROUPS", ID1, 200, "GET", f"/v4/foundation/{LENS_PROJ}/cla-groups")
     lens_group_ids = [g["cla_group_id"] for g in (lens_groups.get("list") or [] if isinstance(lens_groups, dict) else [])
                       if isinstance(g, dict) and isinstance(g.get("cla_group_id"), str) and g["cla_group_id"]]
@@ -170,6 +192,19 @@ if LENS_PROJ and LENS_PROJ != PROJ:
     e2e.expect("R-ANON-LENS-FOUNDATION-MAPPING", "anon", 401, "GET", f"/v4/foundation-mapping?foundationSFID={LENS_PROJ}")
 else:
     e2e.skip("R-ID1-LENS-CLA-GROUPS", "LENS_PROJECT_SFID not configured (or equal to PROJECT_SFID)")
+    # ID2 and anonymous still have to be denied on the ordinary read fixture.
+    lens_grp, lens_p = GRP, PROJ
+    lens_row = {"icla_enabled": bool(c("ID1_ICLA")), "ccla_enabled": bool(CCLA)}
+lens_foundation = LENS_PROJ if LENS_VIEWER else c("FOUNDATION_SFID")
+if lens_foundation:
+    check_lens_page("EVENTS-FOUNDATION", f"/v4/events/foundation/{lens_foundation}?pageSize=5", "Events")
+check_lens_page("EVENTS-PROJECT", f"/v4/events/project/{lens_p}?pageSize=5", "Events")
+if lens_grp and lens_row.get("icla_enabled"):
+    # The Lens also shows invalidated ICLAs. Omitting both flags lists only active ones.
+    check_lens_page("ICLA-SIGNED", f"/v4/cla-group/{lens_grp}/icla/signatures?signed=true&pageSize=5", "list")
+if lens_grp and lens_row.get("ccla_enabled"):
+    check_lens_page("CCLA-LIST", f"/v4/signatures/project/{lens_grp}?signatureType=ccla&claType=ccla&signed=true&approved=true&pageSize=5",
+                    "signatures")
 if CO2:
     e2e.expect("R-ID1-COMPANY2-EXT", ID1, 200, "GET", f"/v4/company/external/{SFID2}")
     e2e.expect("R-ID1-COMPANY2-CCLA", ID1, 200, "GET", f"/v4/signatures/project/{PROJ}/company/{CO2}")
