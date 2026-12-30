@@ -4,6 +4,7 @@
 package events
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -1552,8 +1553,8 @@ func (ed *SignatureProjectInvalidatedEventData) singleSignatureText(args *LogEve
 	if args.UserName != "" {
 		data = data + fmt.Sprintf(" for the user %s", args.UserName)
 	}
-	if args.ProjectName != "" {
-		data = data + fmt.Sprintf(" for the project %s", args.ProjectName)
+	if name := cmp.Or(args.CLAGroupName, args.ProjectName); name != "" {
+		data = data + fmt.Sprintf(" for the project %s", name)
 	}
 	if ed.InvalidatedBy != "" {
 		data = data + fmt.Sprintf(" by the administrator %s", ed.InvalidatedBy)

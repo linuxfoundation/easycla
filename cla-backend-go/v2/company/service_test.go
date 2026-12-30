@@ -18,6 +18,7 @@ import (
 	v1SignatureParams "github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/restapi/operations/signatures"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/models"
 	v2Ops "github.com/linuxfoundation/easycla/cla-backend-go/gen/v2/restapi/operations/company"
+	"github.com/linuxfoundation/easycla/cla-backend-go/internal/testlog"
 
 	mock_company_repo "github.com/linuxfoundation/easycla/cla-backend-go/company/mocks"
 	log "github.com/linuxfoundation/easycla/cla-backend-go/logging"
@@ -37,14 +38,17 @@ import (
 
 func TestGetCompanyProjectContributors(t *testing.T) {
 	ctx := context.Background()
+	testlog.CheckSearch(t)
 
 	testCases := []struct {
 		name          string
+		searchTerm    string
 		signatures    []*v1Models.Signature
 		expectedOrder []string
 	}{
 		{
-			name: "With all timestamps",
+			name:       "With all timestamps and a search term",
+			searchTerm: testlog.SearchTerm,
 			signatures: []*v1Models.Signature{
 				{
 					SignatureID:           "signature-id-2",
@@ -146,6 +150,10 @@ func TestGetCompanyProjectContributors(t *testing.T) {
 				CompanyID:   "company-id",
 				ProjectID:   "project-id",
 				HTTPRequest: nil,
+			}
+			if tc.searchTerm != "" {
+				params.SearchTerm = aws.String(" " + tc.searchTerm + " ")
+				empParams.SearchTerm = aws.String(tc.searchTerm)
 			}
 
 			ctrl := gomock.NewController(t)

@@ -216,7 +216,7 @@ func WrapHTTPHandler(next http.Handler) http.Handler {
 
 	// We want:
 	// - grouping by templated route => span name "METHOD /vN/thing/{uuid}" and attribute http.route="/vN/thing/{uuid}"
-	// - raw/original path visible per span => url.path="/vN/thing/<uuid>" and http.target="/vN/thing/<uuid>?..."
+	// - raw path visible per span, with search values excluded from http.target
 	//
 	// otelhttp doesn't know framework routes, so we set http.route ourselves after the span is started.
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -229,11 +229,7 @@ func WrapHTTPHandler(next http.Handler) http.Handler {
 				rawPath = r.URL.Path
 			}
 
-			// Default target to path; RequestURI includes query string when present.
-			rawTarget = rawPath
-			if strings.TrimSpace(r.URL.RequestURI()) != "" {
-				rawTarget = r.URL.RequestURI()
-			}
+			rawTarget = log.RequestTarget(r.URL)
 		}
 
 		route := sanitize(rawPath)

@@ -358,10 +358,7 @@ func (s *service) GetCompanyProjectContributors(ctx context.Context, params *v2O
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 		"projectSFID":    params.ProjectSFID,
 		"companyID":      params.CompanyID,
-	}
-
-	if params.SearchTerm != nil {
-		f["searchTerm"] = utils.StringValue(params.SearchTerm)
+		"hasSearchTerm":  utils.StringValue(params.SearchTerm) != "",
 	}
 	if params.PageSize != nil {
 		f["pageSize"] = utils.Int64Value(params.PageSize)
@@ -1990,9 +1987,7 @@ func (s *service) getAllCompanyProjectEmployeeSignatures(ctx context.Context, pa
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 		"projectSFID":    params.ProjectSFID,
 		"companyID":      params.CompanyID,
-	}
-	if params.SearchTerm != nil {
-		f["searchTerm"] = utils.StringValue(params.SearchTerm)
+		"hasSearchTerm":  utils.StringValue(params.SearchTerm) != "",
 	}
 	if params.PageSize != nil {
 		f["pageSize"] = utils.Int64Value(params.PageSize)
@@ -2020,7 +2015,6 @@ func (s *service) getAllCompanyProjectEmployeeSignatures(ctx context.Context, pa
 	}
 	if params.SearchTerm != nil {
 		searchTermTrimmed := strings.TrimSpace(utils.StringValue(params.SearchTerm))
-		log.WithFields(f).Debugf("searchTermTrimmed: %s", searchTermTrimmed)
 		queryParams.SearchTerm = &searchTermTrimmed
 	}
 
