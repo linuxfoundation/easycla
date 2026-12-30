@@ -1472,7 +1472,7 @@ func (repo repository) GetProjectSignatures(ctx context.Context, params signatur
 		"claGroupID":     params.ProjectID,
 		"signatureType":  aws.StringValue(params.SignatureType),
 		"searchField":    aws.StringValue(params.SearchField),
-		"searchTerm":     aws.StringValue(params.SearchTerm),
+		"hasSearchTerm":  aws.StringValue(params.SearchTerm) != "",
 		"fullMatch":      aws.BoolValue(params.FullMatch),
 		"pageSize":       aws.Int64Value(params.PageSize),
 		"nextKey":        aws.StringValue(params.NextKey),
@@ -1516,16 +1516,9 @@ func (repo repository) GetProjectSignatures(ctx context.Context, params signatur
 	}
 
 	if params.SearchTerm != nil && utils.StringValue(params.SearchTerm) != "" {
-		//if *params.FullMatch {
-		//	indexName = SignatureReferenceSearchIndex
-		//	log.WithFields(f).Debugf("adding filter signature_reference_name_lower: %s", strings.ToLower(utils.StringValue(params.SearchTerm)))
-		//	condition = condition.And(expression.Key("signature_reference_name_lower").Equal(expression.Value(strings.ToLower(utils.StringValue(params.SearchTerm)))))
-		//} // else {
-		log.WithFields(f).Debugf("adding filters signature_reference_name_lower: %s or user_email: %s", strings.ToLower(utils.StringValue(params.SearchTerm)), strings.ToLower(utils.StringValue(params.SearchTerm)))
 		searchTermExpression := expression.Name("signature_reference_name_lower").Contains(strings.ToLower(utils.StringValue(params.SearchTerm))).
 			Or(expression.Name("user_email").Contains(strings.ToLower(utils.StringValue(params.SearchTerm))))
 		filter = addAndCondition(filter, searchTermExpression, &filterAdded)
-		//}
 	}
 
 	if params.Approved != nil {
@@ -1570,7 +1563,6 @@ func (repo repository) GetProjectSignatures(ctx context.Context, params signatur
 		IndexName:                 aws.String(indexName),   // Name of a secondary index to scan
 	}
 	f["indexName"] = indexName
-	log.WithFields(f).Debugf("queryInput: %+v", queryInput)
 
 	if params.NextKey != nil {
 		queryInput.ExclusiveStartKey, err = decodeNextKey(*params.NextKey)
@@ -1682,7 +1674,7 @@ func (repo repository) CreateProjectSummaryReport(ctx context.Context, params si
 		"claGroupID":     params.ProjectID,
 		"signatureType":  aws.StringValue(params.SignatureType),
 		"searchField":    aws.StringValue(params.SearchField),
-		"searchTerm":     aws.StringValue(params.SearchTerm),
+		"hasSearchTerm":  aws.StringValue(params.SearchTerm) != "",
 		"fullMatch":      aws.BoolValue(params.FullMatch),
 		"pageSize":       aws.Int64Value(params.PageSize),
 		"nextKey":        aws.StringValue(params.NextKey),
@@ -2732,6 +2724,7 @@ func (repo repository) GetProjectCompanyEmployeeSignatures(ctx context.Context, 
 		utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 		"projectID":      params.ProjectID,
 		"companyID":      params.CompanyID,
+		"hasSearchTerm":  aws.StringValue(params.SearchTerm) != "",
 		"nextKey":        aws.StringValue(params.NextKey),
 		"sortOrder":      aws.StringValue(params.SortOrder),
 	}
@@ -2768,7 +2761,6 @@ func (repo repository) GetProjectCompanyEmployeeSignatures(ctx context.Context, 
 	}
 
 	if params.SearchTerm != nil {
-		log.WithFields(f).Debugf("adding search term criteria filter for : %s ", *params.SearchTerm)
 		searchExpression := expression.Name("user_name").Contains(*params.SearchTerm).
 			Or(expression.Name("user_email").Contains(*params.SearchTerm)).
 			Or(expression.Name("user_github_username").Contains(*params.SearchTerm)).
@@ -5698,7 +5690,7 @@ func (repo repository) GetClaGroupICLASignatures(ctx context.Context, claGroupID
 		"functionName":     "v1.signatures.repository.GetClaGroupICLASignatures",
 		utils.XREQUESTID:   ctx.Value(utils.XREQUESTID),
 		"claGroupID":       claGroupID,
-		"searchTerm":       utils.StringValue(searchTerm),
+		"hasSearchTerm":    utils.StringValue(searchTerm) != "",
 		"withExtraDetails": withExtraDetails,
 	}
 
@@ -5731,8 +5723,6 @@ func (repo repository) GetClaGroupICLASignatures(ctx context.Context, claGroupID
 
 	if searchTerm != nil {
 		searchTermValue := utils.StringValue(searchTerm)
-		f["searchTerm"] = searchTermValue
-		log.WithFields(f).Debugf("adding search term filter for: '%s'", searchTermValue)
 		searchTermExpression := expression.Name("signature_reference_name_lower").Contains(strings.ToLower(searchTermValue)).
 			Or(expression.Name("user_email").Contains(strings.ToLower(searchTermValue))).
 			Or(expression.Name("user_lf_username").Contains(strings.ToLower(searchTermValue))).
@@ -6045,9 +6035,7 @@ func (repo repository) GetClaGroupCorporateContributors(ctx context.Context, cla
 	}
 	log.WithFields(f).Debugf("total corporate contributor count: %d", totalCount)
 	term := corporateContributorSearchTerm(searchTerm)
-	if term != "" {
-		f["searchTerm"] = term
-	}
+	f["hasSearchTerm"] = term != ""
 	// If the page size is nil, set it to the default
 	if pageSize == nil {
 		pageSize = aws.Int64(10)
@@ -6324,9 +6312,9 @@ func (repo repository) CountClaGroupCorporateContributors(ctx context.Context, c
 	pageSize := int64(HugePageSize)
 	f["pageSize"] = pageSize
 	term := corporateContributorSearchTerm(searchTerm)
+	f["hasSearchTerm"] = term != ""
 	projection := buildCountProjection()
 	if term != "" {
-		f["searchTerm"] = term
 		projection = corporateContributorSearchProjection()
 	}
 

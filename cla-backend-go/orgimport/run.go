@@ -62,7 +62,7 @@ func BuildPlan(ctx context.Context, deps Deps, opts Options) (*Plan, error) {
 	checkSkips(deps, decisions, groups)
 	livenessGuard(groups)
 	checkTargets(ctx, deps, groups)
-	targets := applyDecisions(groups, inv, mapping, decisions)
+	targets := applyDecisions(groups, inv, mapping, decisions, state)
 	checkChains(groups)
 	known := knownAccountsFromGroups(shared, groups)
 	groups = filterIDs(groups, opts.IDs)

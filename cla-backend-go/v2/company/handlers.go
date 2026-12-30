@@ -289,7 +289,7 @@ func Configure(api *operations.EasyclaAPI, service Service, projectClaGroupRepo 
 				utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 				"projectSFID":    params.ProjectSFID,
 				"companyID":      params.CompanyID,
-				"searchTerm":     utils.StringValue(params.SearchTerm),
+				"hasSearchTerm":  utils.StringValue(params.SearchTerm) != "",
 				"authUserName":   utils.StringValue(params.XUSERNAME),
 				"authUserEmail":  utils.StringValue(params.XEMAIL),
 			}

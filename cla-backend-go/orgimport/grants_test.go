@@ -365,6 +365,12 @@ func TestResumedGroupFindsItsAccountSharedThroughTheMappingOrAnExistingRow(t *te
 			opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, Routes: []Route{RouteRewrite}, OutDir: filepath.Join(dir, "out")}
 			plan, err := BuildPlan(context.Background(), fx.deps(), opts)
 			require.NoError(t, err)
+			require.Empty(t, plan.Rewrite)
+			require.Equal(t, "target_collision", groupByKey(plan.Groups, "lf-a").ManualReason)
+
+			opts.Decisions = writeDecisions(t, dir, "collapse,lf-a,"+targetSFID+",reviewer,")
+			plan, err = BuildPlan(context.Background(), fx.deps(), opts)
+			require.NoError(t, err)
 			require.Len(t, plan.Rewrite, 1)
 			require.True(t, plan.Rewrite[0].Replayed)
 			sum, err := Execute(context.Background(), fx.deps(), opts, plan)

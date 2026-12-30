@@ -255,6 +255,16 @@ func (s *service) loadSFProject(ctx context.Context, args *LogEventArgs) error {
 		//log.WithFields(f).Debugf("loaded salesforce project by ID: %s", args.ProjectSFID)
 		args.ProjectName = project.Name
 
+		// The CLA Group's foundation indexes ICLA invalidations, even when the
+		// project's immediate parent is a different project.
+		if args.EventType == InvalidatedSignature && args.ParentProjectSFID != "" {
+			foundation, err := project_service.GetClient().GetProject(args.ParentProjectSFID)
+			if err == nil && foundation != nil {
+				args.ParentProjectName = foundation.Name
+			}
+			return nil
+		}
+
 		// Try to load and set the parent information
 		if utils.IsProjectHaveParent(project) {
 			//log.WithFields(f).Debugf("loading project parent by ID: %s...", utils.GetProjectParentSFID(project))

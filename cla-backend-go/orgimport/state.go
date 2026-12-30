@@ -39,14 +39,15 @@ func (rec StateRecord) key() string {
 
 // State is the parsed state file; Last holds the newest record per group key.
 type State struct {
-	path string
-	Last map[string]StateRecord
-	done []StateRecord
+	path    string
+	Last    map[string]StateRecord
+	done    []StateRecord
+	started map[string]string // unfinished cutover by group key and exact target
 }
 
 // LoadState reads the state file (a missing file is an empty state).
 func LoadState(path string) (*State, error) {
-	st := &State{path: path, Last: map[string]StateRecord{}}
+	st := &State{path: path, Last: map[string]StateRecord{}, started: map[string]string{}}
 	if path == "" {
 		return st, nil
 	}
@@ -145,10 +146,27 @@ func covers(all, some []string) bool {
 
 // keep records rec; a completed group rewrite also goes to the history trail reads.
 func (st *State) keep(rec StateRecord) {
-	st.Last[rec.key()] = rec
+	key := rec.key()
+	st.Last[key] = rec
+	// A retry can fail waiting for org-service even after a previous attempt
+	// moved grants or rows. Keep that distinction across repeated waits.
+	switch rec.Step {
+	case StepStart, StepGrants, StepRows, StepEvents, StepCleanup, StepRegister, "rows":
+		st.started[key] = rec.NewID
+	case StepWait:
+		if st.started[key] != rec.NewID {
+			delete(st.started, key)
+		}
+	default:
+		delete(st.started, key)
+	}
 	if rec.Key == "" && rec.Step == StepDone && rec.Status == statusOK && rec.NewID != "" {
 		st.done = append(st.done, rec)
 	}
+}
+
+func (st *State) cutoverStarted(g *Group) bool {
+	return g.Replayed && st.started[g.Key] == g.NewID
 }
 
 // Append writes one record durably (write, fsync, close); Last is updated only after success.

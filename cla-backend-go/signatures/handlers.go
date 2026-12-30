@@ -383,7 +383,7 @@ func Configure(api *operations.ClaAPI, service SignatureService, sessionStore *d
 			"signatureType":  utils.StringValue(params.SignatureType),
 			"nextKey":        utils.StringValue(params.NextKey),
 			"searchField":    utils.StringValue(params.SearchField),
-			"searchTerm":     utils.StringValue(params.SearchTerm),
+			"hasSearchTerm":  utils.StringValue(params.SearchTerm) != "",
 			"sortOrder":      utils.StringValue(params.SortOrder),
 			"fullMatch":      utils.BoolValue(params.FullMatch),
 			"pageSize":       utils.Int64Value(params.PageSize),
