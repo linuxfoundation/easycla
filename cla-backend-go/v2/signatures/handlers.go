@@ -833,7 +833,7 @@ func Configure(api *operations.EasyclaAPI, claGroupService service.Service, proj
 			"functionName":   "v2.signatures.handlers.SignaturesListClaGroupIclaSignatureHandler",
 			utils.XREQUESTID: ctx.Value(utils.XREQUESTID),
 			"claGroupID":     params.ClaGroupID,
-			"searchTerm":     utils.StringValue(params.SearchTerm),
+			"hasSearchTerm":  utils.StringValue(params.SearchTerm) != "",
 			"sortOrder":      utils.StringValue(params.SortOrder),
 			"approved":       utils.BoolValue(params.Approved),
 			"signed":         utils.BoolValue(params.Signed),
@@ -885,8 +885,8 @@ func Configure(api *operations.EasyclaAPI, claGroupService service.Service, proj
 
 		results, err := v2SignatureService.GetProjectIclaSignatures(ctx, params.ClaGroupID, params.SearchTerm, params.Approved, params.Signed, pageSize, nextKey, true)
 		if err != nil {
+			log.WithFields(f).WithError(err).Warn("problem loading ICLA signatures by CLA Group ID")
 			msg := fmt.Sprintf("problem loading ICLA signatures by CLA Group ID search term: %s", aws.StringValue(params.SearchTerm))
-			log.WithFields(f).WithError(err).Warn(msg)
 			return signatures.NewListClaGroupIclaSignatureBadRequest().WithXRequestID(reqID).WithPayload(
 				utils.ErrorResponseBadRequestWithError(reqID, msg, err))
 		}

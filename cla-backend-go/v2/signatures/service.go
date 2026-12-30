@@ -241,7 +241,7 @@ func (s *Service) GetProjectIclaSignatures(ctx context.Context, claGroupID strin
 		"functionName":     "v2.signatures.service.GetProjectIclaSignatures",
 		utils.XREQUESTID:   ctx.Value(utils.XREQUESTID),
 		"claGroupID":       claGroupID,
-		"searchTerm":       utils.StringValue(searchTerm),
+		"hasSearchTerm":    utils.StringValue(searchTerm) != "",
 		"approved":         utils.BoolValue(approved),
 		"signed":           utils.BoolValue(signed),
 		"withExtraDetails": withExtraDetails,
@@ -346,12 +346,10 @@ func (s *Service) IsZipPresentOnS3(zipFilePath string) (bool, error) {
 // GetClaGroupCorporateContributors returns the list of corporate contributors for the specified CLA Group and company
 func (s *Service) GetClaGroupCorporateContributors(ctx context.Context, params v2Sigs.ListClaGroupCorporateContributorsParams) (*models.CorporateContributorList, error) {
 	f := logrus.Fields{
-		"functionName": "v2.signatures.service.GetClaGroupCorporateContributors",
-		"claGroupID":   params.ClaGroupID,
-		"companyID":    params.CompanyID,
-	}
-	if params.SearchTerm != nil {
-		f["searchTerm"] = *params.SearchTerm
+		"functionName":  "v2.signatures.service.GetClaGroupCorporateContributors",
+		"claGroupID":    params.ClaGroupID,
+		"companyID":     params.CompanyID,
+		"hasSearchTerm": utils.StringValue(params.SearchTerm) != "",
 	}
 
 	log.WithFields(f).Debug("querying CLA corporate contributors...")
@@ -468,6 +466,8 @@ func (s *Service) InvalidateICLA(ctx context.Context, claGroupID string, userID 
 	eventArgs.UserModel = user
 	eventArgs.UserID = user.UserID
 	eventArgs.ProjectName = claGroup.ProjectName
+	eventArgs.ClaGroupModel = claGroup
+	eventArgs.ParentProjectSFID = claGroup.FoundationSFID
 	if eventData, ok := eventArgs.EventData.(*events.SignatureProjectInvalidatedEventData); ok {
 		eventData.SignatureID = icla.SignatureID
 		eventData.InvalidatedBy = authUser.UserName

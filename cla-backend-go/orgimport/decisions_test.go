@@ -424,6 +424,63 @@ func TestCollisionWithExistingRowsAndMappingCoTargets(t *testing.T) {
 	assert.Equal(t, RouteRewrite, groupByKey(plan.Groups, "lf-a").Route)
 }
 
+func TestReplayChecksTargetUntilCutoverStarts(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		steps    []string
+		existing string
+		decision string
+		wantHold string
+	}{
+		{"new agreement after waiting", []string{StepWait, StepWait, StepWait}, targetSFID, "", "target_collision"},
+		{"resolved before waiting", []string{StepResolve}, targetSFID, "", "target_collision"},
+		{"other Account spelling", []string{StepWait}, targetSFID[:15], "", ReasonTargetFormsDiffer},
+		{"kept distinct", []string{StepWait}, targetSFID, "distinct," + lfID + ";" + targetSFID + ",,reviewer,", ReasonDistinctConflict},
+		{"approved collapse", []string{StepWait}, targetSFID, "collapse," + lfID + ";" + targetSFID + "," + targetSFID + ",reviewer,", ""},
+		{"wait on a later retry after writes", []string{StepStart, StepRows, StepWait}, targetSFID, "", ""},
+		{"previous move already finished", []string{StepStart, StepDone, StepWait}, targetSFID, "", "target_collision"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fx, mapping, statePath := rewriteFixture(t)
+			deps := fx.deps()
+			st, err := LoadState(statePath)
+			require.NoError(t, err)
+			for _, step := range tt.steps {
+				rec := StateRecord{OldID: lfID, NewID: targetSFID, CompanyIDs: []string{"c-parent", "c-sub"}, Step: step, Status: statusOK}
+				if step == StepWait {
+					rec.Status = statusFailed
+				}
+				require.NoError(t, st.Append(rec, deps.Now()))
+			}
+			fx.company("new-signer", "Other Ltd", "", tt.existing, "cg-1")
+			opts := Options{Stage: "dev", Apply: true, Mapping: mapping, State: statePath, IDs: []string{lfID}, Routes: []Route{RouteRewrite}}
+			if tt.decision != "" {
+				opts.Decisions = writeDecisions(t, t.TempDir(), tt.decision)
+			}
+			plan, err := BuildPlan(t.Context(), deps, opts)
+			require.NoError(t, err)
+			g := groupByKey(plan.Groups, lfID)
+			require.NotNil(t, g)
+			require.True(t, g.Replayed)
+			if tt.wantHold == "" {
+				require.Len(t, plan.Rewrite, 1)
+				assert.Equal(t, targetSFID, plan.Rewrite[0].NewID)
+			} else {
+				assert.Equal(t, tt.wantHold, g.ManualReason)
+				assert.Empty(t, plan.Rewrite)
+			}
+			sum, err := Execute(t.Context(), deps, opts, plan)
+			require.NoError(t, err)
+			if tt.wantHold == "" {
+				assert.Equal(t, 1, sum.Rewritten)
+				return
+			}
+			assert.Equal(t, 1, sum.Manual)
+			assertNoCutover(t, fx)
+		})
+	}
+}
+
 func TestReplayedGroupSkipsDecisionPass(t *testing.T) {
 	fx, mapping, statePath := rewriteFixture(t)
 	fx.company("c-existing", "Legacy Holdings", "", targetSFID)

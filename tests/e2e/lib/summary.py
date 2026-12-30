@@ -16,13 +16,17 @@ path = os.path.join(run_dir, "results.jsonl")
 rows = []
 if os.path.exists(path):
     with open(path) as fh:
-        for line in fh:
+        for number, line in enumerate(fh, 1):
             line = line.strip()
             if line:
                 try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    rows.append({"id": "unparseable", "status": "FAIL", "module": "summary", "note": line[:200]})
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or row.get("status") not in ("PASS", "FAIL", "SKIP", "INFO"):
+                        raise ValueError("invalid result status")
+                    rows.append(row)
+                except ValueError:
+                    rows.append({"id": "unparseable", "status": "FAIL", "module": "summary",
+                                 "note": f"Invalid result on line {number}"})
 
 by_module = collections.OrderedDict()
 for row in rows:

@@ -308,9 +308,12 @@ func TestService_InvalidateICLA(t *testing.T) {
 	mockSignatureService.EXPECT().GetIndividualSignature(ctx, "cla-group-1", "user-1", &approved, &signed).
 		Return(&v1Models.Signature{SignatureID: "sig-1"}, nil)
 
+	group := &v1Models.ClaGroup{
+		ProjectID: "cla-group-1", ProjectName: "My Project", Version: "v2",
+		ProjectExternalID: "a09000000000001AAA", FoundationSFID: "a09000000000002AAA",
+	}
 	mockProjectService := mock_project.NewMockService(ctrl)
-	mockProjectService.EXPECT().GetCLAGroupByID(ctx, "cla-group-1").
-		Return(&v1Models.ClaGroup{ProjectID: "cla-group-1", ProjectName: "My Project", Version: "v2"}, nil)
+	mockProjectService.EXPECT().GetCLAGroupByID(ctx, "cla-group-1").Return(group, nil)
 
 	mockUserService := mock_users.NewMockService(ctrl)
 	contributor := &v1Models.User{UserID: "user-1", LfUsername: "contributor", Username: "Contributor", GithubID: "12345", GithubUsername: "Contributor-GH"}
@@ -364,6 +367,8 @@ func TestService_InvalidateICLA(t *testing.T) {
 		assert.Equal(t, "Contributor", logged.UserName)
 		assert.Equal(t, "user-1", logged.UserID, "a top-level user identity is required or the events service drops the event")
 		assert.Equal(t, "My Project", logged.ProjectName)
+		assert.Same(t, group, logged.ClaGroupModel)
+		assert.Equal(t, group.FoundationSFID, logged.ParentProjectSFID)
 	}
 }
 
@@ -413,9 +418,9 @@ func TestService_InvalidateICLAWithoutBody(t *testing.T) {
 	mockSignatureService.EXPECT().GetIndividualSignature(ctx, "cla-group-1", "user-1", &approved, &signed).
 		Return(&v1Models.Signature{SignatureID: "sig-1"}, nil)
 
+	group := &v1Models.ClaGroup{ProjectID: "cla-group-1", ProjectName: "My Project", ProjectExternalID: "a09000000000001AAA", Version: "v2"}
 	mockProjectService := mock_project.NewMockService(ctrl)
-	mockProjectService.EXPECT().GetCLAGroupByID(ctx, "cla-group-1").
-		Return(&v1Models.ClaGroup{ProjectName: "My Project", Version: "v2"}, nil)
+	mockProjectService.EXPECT().GetCLAGroupByID(ctx, "cla-group-1").Return(group, nil)
 
 	mockUserService := mock_users.NewMockService(ctrl)
 	mockUserService.EXPECT().GetUser("user-1").
@@ -445,6 +450,7 @@ func TestService_InvalidateICLAWithoutBody(t *testing.T) {
 	err = service.InvalidateICLA(ctx, "cla-group-1", "user-1", &auth.User{UserName: "admin-user"}, mockEvents, eventArgs, nil)
 	assert.Nil(t, err)
 	if assert.NotNil(t, logged) {
+		assert.Same(t, group, logged.ClaGroupModel)
 		assert.Equal(t, "user-1", logged.UserID, "a top-level user identity is required or the events service drops the event")
 	}
 	if assert.NotNil(t, gotMetadata) {

@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/dynamodb"
 	"github.com/linuxfoundation/easycla/cla-backend-go/gen/v1/models"
 	"github.com/linuxfoundation/easycla/cla-backend-go/token"
+	project_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/project-service"
 	user_service "github.com/linuxfoundation/easycla/cla-backend-go/v2/user-service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,6 +63,20 @@ func (tr *eventActorTransport) RoundTrip(r *http.Request) (*http.Response, error
 	case "auth.events.invalid":
 		defer tr.authOnce.Do(func() { close(tr.authReady) })
 		payload = map[string]interface{}{"access_token": "test-events-token", "token_type": "Bearer", "expires_in": 86400}
+	case "projects.events.invalid":
+		switch r.URL.Path {
+		case "/project-service/v1/projects/a09000000000001AAA":
+			payload = map[string]any{
+				"ID": "a09000000000001AAA", "Name": "Project",
+				"Foundation": map[string]string{"ID": "a09000000000002AAA", "Name": "Intermediate", "Slug": "intermediate"},
+			}
+		case "/project-service/v1/projects/a09000000000002AAA":
+			payload = map[string]string{"ID": "a09000000000002AAA", "Name": "Intermediate"}
+		case "/project-service/v1/projects/a09000000000003AAA":
+			payload = map[string]string{"ID": "a09000000000003AAA", "Name": "Foundation"}
+		default:
+			return nil, fmt.Errorf("unexpected project lookup: %s", r.URL)
+		}
 	case "users.events.invalid":
 		if r.Method != http.MethodGet || r.URL.Path != "/user-service/v1/users" || r.URL.Query().Get("username") != "lf-manager" {
 			return nil, fmt.Errorf("unexpected user lookup: %s %s", r.Method, r.URL)
@@ -91,7 +106,18 @@ func (tr *eventActorTransport) RoundTrip(r *http.Request) (*http.Response, error
 				aws.StringValue(input.IndexName) != EventFoundationSFIDEpochIndex {
 				return nil, fmt.Errorf("unexpected company activity query: %+v", input)
 			}
-			payload = &dynamodb.QueryOutput{Items: tr.items}
+			key, value, ok := strings.Cut(aws.StringValue(input.KeyConditionExpression), " = ")
+			partition := input.ExpressionAttributeValues[value]
+			if !ok || aws.StringValue(input.ExpressionAttributeNames[key]) != "event_parent_project_sfid" || partition == nil {
+				return nil, errors.New("expected a foundation partition key")
+			}
+			out := &dynamodb.QueryOutput{}
+			for _, item := range tr.items {
+				if id := item["event_parent_project_sfid"]; id != nil && aws.StringValue(id.S) == aws.StringValue(partition.S) {
+					out.Items = append(out.Items, item)
+				}
+			}
+			payload = out
 		default:
 			return nil, fmt.Errorf("unexpected DynamoDB operation: %s", r.Header.Get("X-Amz-Target"))
 		}
@@ -127,6 +153,7 @@ func TestLogEventWithLFXActor(t *testing.T) {
 	_, err := token.GetToken()
 	require.NoError(t, err)
 	user_service.InitClient("https://users.events.invalid", "test-key")
+	project_service.InitClient("https://projects.events.invalid")
 
 	awsSession, err := session.NewSession(&aws.Config{
 		Region:      aws.String("us-east-1"),
@@ -138,6 +165,43 @@ func TestLogEventWithLFXActor(t *testing.T) {
 	require.NoError(t, err)
 	repo := NewRepository(awsSession, "test")
 	manager := &models.User{UserID: "easycla-manager-id", LfUsername: "lf-manager", Username: "Stored Manager"}
+	for _, tt := range []struct {
+		name, foundation, wantID, wantName string
+	}{
+		{"CLA group above the immediate parent", "a09000000000003AAA", "a09000000000003AAA", "Foundation"},
+		{"CLA group on the project itself", "a09000000000001AAA", "a09000000000001AAA", "Project"},
+		{"foundation lookup unavailable", "a09000000000004AAA", "a09000000000004AAA", ""},
+		{"legacy group without a foundation", "", "a09000000000002AAA", "Intermediate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tr.mu.Lock()
+			tr.items = nil
+			tr.mu.Unlock()
+			group := &models.ClaGroup{
+				ProjectID: "group-id", ProjectName: "Test Group",
+				ProjectExternalID: "a09000000000001AAA", FoundationSFID: tt.foundation,
+			}
+			service := NewService(repo, &eventActorLookup{user: manager})
+			service.LogEventWithContext(t.Context(), &LogEventArgs{
+				EventType: InvalidatedSignature, LfUsername: "lf-manager",
+				ClaGroupModel: group, ParentProjectSFID: group.FoundationSFID,
+				EventData: &SignatureProjectInvalidatedEventData{SignatureID: "sig-1", InvalidatedBy: "admin"},
+			})
+			list, err := service.GetFoundationEvents(tt.wantID, nil, nil, false, nil)
+			require.NoError(t, err)
+			require.Len(t, list.Events, 1)
+			event := list.Events[0]
+			assert.Equal(t, group.ProjectExternalID, event.EventProjectSFID)
+			assert.Equal(t, tt.wantID, event.EventParentProjectSFID)
+			assert.Equal(t, tt.wantName, event.EventParentProjectName)
+			assert.Contains(t, event.EventData, "for the project Test Group")
+			if tt.foundation != "" {
+				other, err := service.GetFoundationEvents("a09000000000002AAA", nil, nil, false, nil)
+				require.NoError(t, err)
+				assert.Empty(t, other.Events)
+			}
+		})
+	}
 	tests := []struct {
 		name         string
 		user         *models.User

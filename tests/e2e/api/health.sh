@@ -6,11 +6,21 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/common.sh"
 
 e2e_http anon GET "$API_V4/v4/ops/health"; code=$E2E_LAST_CODE
-if [ "$code" = 200 ]; then
-  info=$(python3 -I -c 'import sys,json; d=json.load(open(sys.argv[1])); print(json.dumps({"githash": d.get("Githash"), "build": d.get("BuildTimeStamp"), "status": d.get("Status"), "version": d.get("Version")}))' "$E2E_HTTP_OUT" 2>/dev/null || echo '{}')
-  e2e_result HEALTH-V4 PASS "v4 /ops/health 200 $(printf '%s' "$info" | head -c 200)" "$info"
-else
+if [ "$code" != 200 ]; then
   e2e_result HEALTH-V4 FAIL "v4 /ops/health -> $code"
+elif info=$(python3 -I - "$E2E_HTTP_OUT" 2>/dev/null <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+print(json.dumps({"githash": data.get("Githash"), "build": data.get("BuildTimeStamp"),
+                  "health": data.get("Status"), "version": data.get("Version")}))
+sys.exit(0 if data.get("Status") == "healthy" else 1)
+PY
+); then
+  e2e_result HEALTH-V4 PASS "v4 /ops/health 200 $info" "$info"
+else
+  e2e_result HEALTH-V4 FAIL "v4 /ops/health 200, expected Status=healthy, got ${info:-invalid JSON}" "$info"
 fi
 e2e_check HEALTH-V3 anon "200|401" GET "$API_V4/v3/ops/health"
 

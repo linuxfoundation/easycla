@@ -43,6 +43,7 @@ MODULES=(
   "api     api/health.sh"
   "api     api/hardened_route.sh"
   "api     api/read_matrix.py"
+  "api     api/lens_wizard.py"
   "api     api/identity_boundary.py"
   "api     api/fixture_writes.py"
   "api     api/interactions.py"

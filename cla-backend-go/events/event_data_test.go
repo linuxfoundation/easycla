@@ -188,6 +188,13 @@ func TestSignatureProjectInvalidatedEventDataSingleSignature(t *testing.T) {
 	summary, _ := single.GetEventSummaryString(args)
 	assert.Equal(t, "the signature sig-1 was invalidated (approved set to false) for the user john for the project My Project by the administrator admin-user, reason: compliance, note: per legal review.", summary)
 
+	// Resolving the foundation can replace ProjectName with its Salesforce name.
+	args.CLAGroupName, args.ProjectName = args.ProjectName, "Parent Foundation"
+	resolvedDetails, _ := single.GetEventDetailsString(args)
+	resolvedSummary, _ := single.GetEventSummaryString(args)
+	assert.Equal(t, details, resolvedDetails)
+	assert.Equal(t, summary, resolvedSummary)
+
 	bare := &SignatureProjectInvalidatedEventData{SignatureID: "sig-2"}
 	details, _ = bare.GetEventDetailsString(&LogEventArgs{})
 	assert.Equal(t, "The signature sig-2 was invalidated (approved set to false).", details)

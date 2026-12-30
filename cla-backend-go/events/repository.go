@@ -583,9 +583,9 @@ func (repo *repository) queryEventsTable(indexName string, condition expression.
 		"functionName": "v1.events.repository.queryEventsTable",
 		"indexName":    indexName,
 		//"nextKey":      aws.StringValue(nextKey),
-		"pageSize":   aws.Int64Value(pageSize),
-		"all":        all,
-		"searchTerm": aws.StringValue(searchTerm),
+		"pageSize":      aws.Int64Value(pageSize),
+		"all":           all,
+		"hasSearchTerm": aws.StringValue(searchTerm) != "",
 	}
 
 	log.WithFields(f).Debug("querying events table...")
@@ -649,7 +649,6 @@ func (repo *repository) queryEventsTable(indexName string, condition expression.
 	for {
 		// Perform the query...
 		var errQuery error
-		log.WithFields(f).Debugf("queryInput: %+v", queryInput)
 		results, errQuery = repo.dynamoDBClient.Query(queryInput)
 		if errQuery != nil {
 			log.WithFields(f).WithError(errQuery).Warn("error retrieving events")
@@ -666,7 +665,6 @@ func (repo *repository) queryEventsTable(indexName string, condition expression.
 		events = append(events, eventsList...)
 		// Add search term filtering
 		if len(events) > 0 && searchTerm != nil {
-			log.WithFields(f).Debugf("filtering events by search term: %s", *searchTerm)
 			events = filterEventsBySearchTerm(events, *searchTerm)
 		}
 
@@ -719,7 +717,6 @@ func (repo *repository) queryEventsTable(indexName string, condition expression.
 func filterEventsBySearchTerm(events []*models.Event, s string) []*models.Event {
 	var filteredEvents []*models.Event
 	for _, event := range events {
-		log.Debugf("checking event: %s", event.EventData)
 		if strings.Contains(strings.ToLower(event.EventData), strings.ToLower(s)) {
 			filteredEvents = append(filteredEvents, event)
 		}
@@ -825,7 +822,7 @@ func (repo *repository) GetFoundationEvents(foundationSFID string, nextKey *stri
 		"nextKey":        utils.StringValue(nextKey),
 		"paramPageSize":  utils.Int64Value(paramPageSize),
 		"loadAll":        all,
-		"searchTerm":     utils.StringValue(searchTerm),
+		"hasSearchTerm":  utils.StringValue(searchTerm) != "",
 	}
 	log.WithFields(f).Debugf("adding key condition of 'event_parent_project_sfid = %s'", foundationSFID)
 	keyCondition := expression.Key("event_parent_project_sfid").Equal(expression.Value(foundationSFID))
@@ -840,7 +837,7 @@ func (repo *repository) GetClaGroupEvents(claGroupID string, nextKey *string, pa
 		"nextKey":       utils.StringValue(nextKey),
 		"paramPageSize": utils.Int64Value(paramPageSize),
 		"loadAll":       all,
-		"searchTerm":    utils.StringValue(searchTerm),
+		"hasSearchTerm": utils.StringValue(searchTerm) != "",
 	}
 	log.WithFields(f).Debugf("adding key condition of 'event_cla_group_id = %s'", claGroupID)
 	keyCondition := expression.Key("event_cla_group_id").Equal(expression.Value(claGroupID))
