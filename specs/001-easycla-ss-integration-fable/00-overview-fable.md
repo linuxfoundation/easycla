@@ -19,7 +19,7 @@ Five milestones, each independently shippable and reversible — **M1–M4 are t
 | M4 | EasyCLA admin in Project lens | **Planned** (2026-12-04, epic [lfx-self-serve#6700](https://github.com/linuxfoundation/lfx-self-serve/issues/6700)) | PCC EasyCLA module | [04](04-milestone-project-lens-pcc-fable.md) |
 | M5 | API → Kubernetes V2 service (± Postgres) | **Not planned** (decision-gated) | Lambda/API GW deployment | [05](05-milestone-k8s-v2-api-fable.md) |
 
-**Program scope**: the program aims to complete **M1–M4** (M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains a decision-gated design option and may never be implemented; its milestone doc is retained for reference, not as committed scope. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+**Program scope**: the program aims to complete **M1–M4** (M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains a decision-gated design option and may never be implemented; its milestone doc is retained for reference, not as committed scope. The target architecture through M3 is summarized in [as-built-m1-m3.md](../../docs/easycla-ss-migration/as-built-m1-m3.md).
 
 ## 2. Current state (verified in code)
 

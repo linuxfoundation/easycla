@@ -17,7 +17,7 @@
 | [04-milestone-project-lens-pcc-fable.md](04-milestone-project-lens-pcc-fable.md) | M4 — EasyCLA project administration in Project lens; remove from PCC |
 | [05-milestone-k8s-v2-api-fable.md](05-milestone-k8s-v2-api-fable.md) | M5 — EasyCLA API on Kubernetes as a V2 service; DynamoDB → Postgres evaluation |
 
-> **Program scope**: the program aims to complete **M1–M4** (M1 and M2 implemented and dark-launched; M3 in progress; M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains decision-gated and may never be implemented. Requirements below that are labelled M5 are specified but unscheduled. The target architecture through M3 is summarized in [ARCHITECTURE.md](../../ARCHITECTURE.md).
+> **Program scope**: the program aims to complete **M1–M4** (M1 and M2 implemented and dark-launched; M3 in progress; M4 planned on 2026-12-04, see [04](04-milestone-project-lens-pcc-fable.md)). **M5 is not planned yet** — it remains decision-gated and may never be implemented. Requirements below that are labelled M5 are specified but unscheduled. The target architecture through M3 is summarized in [as-built-m1-m3.md](../../docs/easycla-ss-migration/as-built-m1-m3.md).
 
 ## User Scenarios & Testing *(mandatory)*
 
