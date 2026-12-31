@@ -1403,7 +1403,8 @@ func Configure(api *operations.EasyclaAPI, claGroupService service.Service, proj
 		}
 
 		eventArgs := &events.LogEventArgs{
-			EventType: events.InvalidatedSignature,
+			EventType:  events.InvalidatedSignature,
+			LfUsername: authUser.UserName,
 			EventData: &events.SignatureProjectInvalidatedEventData{
 				InvalidatedCount: 1,
 			},

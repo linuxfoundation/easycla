@@ -127,6 +127,7 @@ type GitHubProjectDeletedEventData struct {
 type SignatureProjectInvalidatedEventData struct {
 	InvalidatedCount int
 	SignatureID      string
+	Contributor      string
 	InvalidatedBy    string
 	Reason           string
 	InvalidationNote string
@@ -1550,8 +1551,9 @@ func (ed *SignatureProjectInvalidatedEventData) singleSignatureText(args *LogEve
 		lead = "The signature"
 	}
 	data := fmt.Sprintf("%s %s was invalidated (approved set to false)", lead, ed.SignatureID)
-	if args.UserName != "" {
-		data = data + fmt.Sprintf(" for the user %s", args.UserName)
+	// the event user is the administrator, so the contributor comes from the event data
+	if ed.Contributor != "" {
+		data = data + fmt.Sprintf(" for the user %s", ed.Contributor)
 	}
 	if name := cmp.Or(args.CLAGroupName, args.ProjectName); name != "" {
 		data = data + fmt.Sprintf(" for the project %s", name)

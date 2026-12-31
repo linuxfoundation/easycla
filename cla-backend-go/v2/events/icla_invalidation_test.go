@@ -73,12 +73,21 @@ func activityTable(t *testing.T) *session.Session {
 	}))
 }
 
+// adminLookup resolves the administrator who invalidated the ICLA as the event user
+type adminLookup struct {
+	v1Events.CombinedRepo
+}
+
+func (adminLookup) GetUserByUserName(string, bool) (*v1Models.User, error) {
+	return &v1Models.User{UserID: "admin-id", Username: "Admin Display", LfUsername: "admin"}, nil
+}
+
 func TestICLAInvalidationInProjectAndFoundationActivity(t *testing.T) {
 	t.Setenv("DISABLE_LOCAL_PERMISSION_CHECKS", "false")
 	const project, foundation, group = "a09000000000001AAA", "a09000000000002AAA", "cla-group-1"
 	ctx := t.Context()
 	sess := activityTable(t)
-	service := v1Events.NewService(v1Events.NewRepository(sess, "test"), nil)
+	service := v1Events.NewService(v1Events.NewRepository(sess, "test"), adminLookup{})
 	ctrl := gomock.NewController(t)
 	projects := mockProject.NewMockService(ctrl)
 	projects.EXPECT().GetCLAGroupByID(ctx, group).Return(&v1Models.ClaGroup{
@@ -131,6 +140,10 @@ func TestICLAInvalidationInProjectAndFoundationActivity(t *testing.T) {
 			assert.Equal(t, v1Events.InvalidatedSignature, event.EventType)
 			assert.Equal(t, group, event.EventCLAGroupID)
 			assert.Equal(t, foundation, event.EventParentProjectSFID)
+			assert.Equal(t, "Admin Display", event.UserName, "the administrator is credited, not the contributor")
+			assert.Equal(t, "admin", event.LfUsername)
+			assert.Equal(t, "admin-id", event.UserID)
+			assert.Contains(t, event.EventData, "for the user Contributor")
 			assert.Contains(t, event.EventData, "by the administrator admin, reason: compliance, note: "+testlog.SearchTerm)
 		}
 	}

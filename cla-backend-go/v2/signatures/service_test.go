@@ -360,12 +360,15 @@ func TestService_InvalidateICLA(t *testing.T) {
 		eventData, ok := logged.EventData.(*events.SignatureProjectInvalidatedEventData)
 		if assert.True(t, ok) {
 			assert.Equal(t, "sig-1", eventData.SignatureID)
+			assert.Equal(t, "Contributor", eventData.Contributor, "the contributor is named in the event text")
 			assert.Equal(t, "admin-user", eventData.InvalidatedBy)
 			assert.Equal(t, "compliance", eventData.Reason)
 			assert.Equal(t, "per legal\nreview", eventData.InvalidationNote)
 		}
-		assert.Equal(t, "Contributor", logged.UserName)
-		assert.Equal(t, "user-1", logged.UserID, "a top-level user identity is required or the events service drops the event")
+		assert.Equal(t, "admin-user", logged.LfUsername, "the administrator is the event user, so the activity log credits them")
+		assert.Empty(t, logged.UserID, "the contributor is not the event user")
+		assert.Nil(t, logged.UserModel, "the contributor is not the event user")
+		assert.Empty(t, logged.UserName, "the events service resolves the administrator's display name")
 		assert.Equal(t, "My Project", logged.ProjectName)
 		assert.Same(t, group, logged.ClaGroupModel)
 		assert.Equal(t, group.FoundationSFID, logged.ParentProjectSFID)
@@ -451,7 +454,7 @@ func TestService_InvalidateICLAWithoutBody(t *testing.T) {
 	assert.Nil(t, err)
 	if assert.NotNil(t, logged) {
 		assert.Same(t, group, logged.ClaGroupModel)
-		assert.Equal(t, "user-1", logged.UserID, "a top-level user identity is required or the events service drops the event")
+		assert.Equal(t, "admin-user", logged.LfUsername, "a top-level user identity is required or the events service drops the event")
 	}
 	if assert.NotNil(t, gotMetadata) {
 		assert.Equal(t, "admin-user", gotMetadata.InvalidatedBy)

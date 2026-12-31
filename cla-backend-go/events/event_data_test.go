@@ -176,8 +176,11 @@ func TestSignatureProjectInvalidatedEventDataSingleSignature(t *testing.T) {
 	assert.True(t, containsPII)
 	assert.Contains(t, details, "3 Signatures were invalidated (approved set to false) due to CLA Group/Project: My Project deletion")
 
+	// the event user is the administrator; the contributor comes from the event data
+	args.UserName = "Admin Display"
 	single := &SignatureProjectInvalidatedEventData{
 		SignatureID:      "sig-1",
+		Contributor:      testUser,
 		InvalidatedBy:    "admin-user",
 		Reason:           "compliance",
 		InvalidationNote: "per legal review",

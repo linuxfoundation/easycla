@@ -462,14 +462,14 @@ func (s *Service) InvalidateICLA(ctx context.Context, claGroupID string, userID 
 		}
 	}
 
-	eventArgs.UserName = utils.GetBestUsername(user)
-	eventArgs.UserModel = user
-	eventArgs.UserID = user.UserID
+	// the administrator is the event user; the contributor is named in the text, as for an ECLA invalidation
+	eventArgs.LfUsername = authUser.UserName
 	eventArgs.ProjectName = claGroup.ProjectName
 	eventArgs.ClaGroupModel = claGroup
 	eventArgs.ParentProjectSFID = claGroup.FoundationSFID
 	if eventData, ok := eventArgs.EventData.(*events.SignatureProjectInvalidatedEventData); ok {
 		eventData.SignatureID = icla.SignatureID
+		eventData.Contributor = utils.GetBestUsername(user)
 		eventData.InvalidatedBy = authUser.UserName
 		eventData.Reason = metadata.Reason
 		eventData.InvalidationNote = metadata.Note
